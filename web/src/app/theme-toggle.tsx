@@ -24,7 +24,7 @@ export function ThemeToggle({ dark, onChange }: { dark: boolean; onChange(dark: 
       { duration: 450, easing: "cubic-bezier(0.32, 0.72, 0, 1)", pseudoElement: "::view-transition-new(root)" },
     ));
   };
-  return <button ref={ref} type="button" onClick={toggle} className="group grid size-8 place-items-center overflow-hidden rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground" aria-label="Toggle theme">
+  return <button ref={ref} type="button" onClick={toggle} className="group grid size-8 place-items-center overflow-hidden rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground" aria-label={dark ? "Usa tema chiaro" : "Usa tema scuro"}>
     <AnimatePresence mode="popLayout" initial={false}>
       <motion.span key={dark ? "sun" : "moon"} initial={{ rotate: -90, scale: 0.5, opacity: 0 }} animate={{ rotate: 0, scale: 1, opacity: 1 }} exit={{ rotate: 90, scale: 0.5, opacity: 0 }} transition={SNAPPY}>
         {dark ? <Sun className="icon-gear size-4" /> : <Moon className="icon-wiggle size-4" />}

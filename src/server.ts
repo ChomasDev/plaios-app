@@ -1,19 +1,27 @@
 import { randomUUID } from "node:crypto";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { once } from "node:events";
+import { realpath } from "node:fs/promises";
+import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
+import { isIP } from "node:net";
 import { dirname, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { pipeline } from "node:stream/promises";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { createServer, type Plugin, type ViteDevServer } from "vite";
 
+import { attachmentIssue, maxAttachments } from "./attachment-limits.js";
+import { downloadHeaders } from "./download-headers.js";
+import { sendArtifact } from "./artifact-response.js";
+import { adminAccess } from "./admin-access.js";
 import { ChatTurns, type ChatEvent } from "./chat-turns.js";
 import { CHAT_NAMESPACE, ConversationStore, applyChatEvent } from "./conversation-store.js";
-import { loadOrCreateConfig, resolveConfigPath } from "./config.js";
+import { loadOrCreateConfig, requiredUrl, resolveConfigPath } from "./config.js";
 import { HostLogs } from "./host-logs.js";
 import { IMAGE_TYPES, UploadStore, agentInputFor } from "./uploads.js";
 import { scheduleHostRestart, updateHostPackage } from "./host-settings.js";
-import { installConfiguredPackages } from "./installer.js";
+import { installConfiguredPackages, installedPackageRoot } from "./installer.js";
+import { packageRoot } from "./package-root.js";
 import { DynamicRuntime } from "./runtime.js";
 import { getStorePackage, listStorePackages } from "./store-catalog.js";
 import type { ChatTurnDto, ConversationDto, InterfaceKind, ModelKind } from "./types.js";
@@ -26,6 +34,10 @@ export interface StartDynamicAppOptions {
   host?: string;
   port?: number;
   install?: boolean;
+  handleSignals?: boolean;
+  /** Optional additional restrictions set by an embedding host, never by plugin manifests. */
+  allowRequest?(request: IncomingMessage): boolean;
+  allowAction?(instanceId: string, path: string): boolean;
 }
 
 export interface DynamicAppHandle {
@@ -36,62 +48,165 @@ export interface DynamicAppHandle {
 
 export async function startDynamicApp(options: StartDynamicAppOptions = {}): Promise<DynamicAppHandle> {
   const logs = new HostLogs();
-  logs.capture();
+  const release = logs.capture();
+  try {
+    const server = await startServer(options, logs);
+    let closing: Promise<void> | undefined;
+    const handle = {
+      ...server,
+      close() {
+        closing ??= server.close().finally(() => {
+          release();
+          if (options.handleSignals !== false) removeSignalHandlers(handle);
+        });
+
+        return closing;
+      },
+    };
+    if (options.handleSignals !== false) installSignalHandlers(handle);
+
+    return handle;
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+async function startServer(options: StartDynamicAppOptions, logs: HostLogs): Promise<DynamicAppHandle> {
   const projectRoot = resolve(options.currentDirectory ?? process.cwd());
   const configPath = resolveConfigPath(projectRoot, options.configPath);
   const loaded = await loadOrCreateConfig(configPath);
   const config = loaded.config;
-  if (options.registry) config.registry = new URL(options.registry).href.replace(/\/$/, "");
+  if (options.registry) config.registry = requiredUrl(options.registry, "registry");
   if (options.host) config.server.host = options.host;
   if (options.port) config.server.port = options.port;
   if (loaded.created) console.log(`[dynamic] created starter config ${configPath}`);
+
+  // Main owns the listener and shutdown. A standalone Vite server handles SIGTERM itself.
+  const listener = createHttpServer();
+  const access = adminAccess({
+    listener,
+    ...config.server,
+    token: process.env.PLAIOS_ADMIN_TOKEN,
+    origin: process.env.PLAIOS_ADMIN_ORIGIN,
+  });
 
   const runtimeRoot = join(dirname(configPath), ".agent-os", "runtime");
   if (options.install ?? true) {
     await installConfiguredPackages(runtimeRoot, config.registry, config.components);
   }
+  const installed = new Set(config.components.map(({ package: name }) => installedPackageRoot(runtimeRoot, name)));
+  const pluginRoots = await Promise.all([...installed].map((path) => realpath(path)));
   const runtime = new DynamicRuntime(projectRoot, runtimeRoot, configPath, config);
   const conversations = new ConversationStore(() => runtime.hostDatabase(CHAT_NAMESPACE));
   const uploads = new UploadStore(join(dirname(configPath), ".agent-os", "uploads"));
   await runtime.load();
 
-  const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
   const webRoot = join(packageRoot, "web");
+  const entries = new Set([join(webRoot, "index.html")]);
+
+  // Scan approved panel entrypoints without mounting their bridges. A dependency discovered
+  // at first open can otherwise cause Vite to reload Main and discard an unsaved draft.
+  for (const { enabled, web, runtimeError } of runtime.snapshot().components) {
+    if (enabled && !runtimeError && web?.moduleUrl.startsWith("/@fs/")) {
+      entries.add(web.moduleUrl.slice("/@fs/".length));
+    }
+  }
+
   const vite = await createServer({
     root: webRoot,
+    // A package can serve several profiles. Never share optimized plugin code or locks between them.
+    cacheDir: join(runtimeRoot, "node_modules", ".vite"),
+    configFile: false,
+    envFile: false,
+    envDir: false,
     appType: "spa",
-    plugins: [react(), tailwindcss(), runtimeApi(runtime, logs, conversations, uploads)],
+    build: { rollupOptions: { input: [...entries] } },
+    plugins: [
+      access,
+      runtime.pluginBoundary.vitePlugin(),
+      react(),
+      tailwindcss(),
+      runtimeApi(runtime, logs, conversations, uploads, options),
+    ],
     resolve: { dedupe: ["react", "react-dom", "@plaios/microfrontend"] },
     optimizeDeps: { include: ["react", "react-dom", "react/jsx-runtime", "@plaios/microfrontend"] },
     server: {
+      middlewareMode: true,
+      hmr: { server: listener },
       host: config.server.host,
       port: config.server.port,
       strictPort: true,
-      allowedHosts: true,
       // Plugin modules are served through /@fs/, so keep databases and secrets out of reach. The first four are Vite's defaults.
       fs: {
         strict: true,
-        allow: [packageRoot, projectRoot, runtimeRoot, dependencyRoot(packageRoot)],
-        deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/.agent-os/data/**", "*.{sqlite,sqlite3,db}", "*.{sqlite,db}-{wal,shm,journal}"],
+        allow: [packageRoot, join(runtimeRoot, "node_modules"), dependencyRoot(packageRoot), ...pluginRoots],
+        deny: ["**/plaios.yaml", "**/agent-os.yaml", "**/.npmrc", ".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/.agent-os/data/**", "**/.agent-os/whatsapp/**", "**/.agent-os/voice-echo/**", "**/.agent-os/plugin-data/**", "**/.agent-os/artifacts/**", "**/.agent-os/uploads/**", "*.{sqlite,sqlite3,db}", "*.{sqlite,db}-{wal,shm,journal}"],
       },
     },
+  }).catch(async (error: unknown) => {
+    await runtime.close();
+    throw error;
   });
-  await vite.listen();
-  vite.printUrls();
-  const displayHost = config.server.host === "0.0.0.0" ? "localhost" : config.server.host;
-  const handle: DynamicAppHandle = {
-    url: `http://${displayHost}:${config.server.port}`,
-    configPath,
-    async close() {
-      await vite.close();
-      await runtime.close();
-    },
-  };
-  installSignalHandlers(handle);
-  return handle;
+  const { host, port } = config.server;
+  const close = () => closeMain(listener, vite, runtime);
+
+  try {
+    listener.on("request", vite.middlewares);
+    await once(listener.listen({ host, port, exclusive: true }), "listening");
+
+    const address = listener.address();
+    await runtime.startPortals(address && typeof address === "object" ? address.address : undefined);
+  } catch (error) {
+    await close();
+    throw error;
+  }
+
+  const displayHost = host === "0.0.0.0" || host === "::" ? "localhost" : isIP(host) === 6 ? "[" + host + "]" : host;
+  return { url: `http://${displayHost}:${port}`, configPath, close };
 }
 
-function runtimeApi(runtime: DynamicRuntime, logs: HostLogs, conversations: ConversationStore, uploads: UploadStore): Plugin {
+async function finishWebBuild(vite: ViteDevServer): Promise<void> {
+  const optimizer = vite.environments.client?.depsOptimizer;
+
+  if (!optimizer) return;
+
+  // A scan schedules the bundle. Closing only the scanner can leave esbuild writing into a removed profile.
+  await optimizer.scanProcessing;
+
+  const pending = new Set(Object.values(optimizer.metadata.discovered).map((entry) => entry.processing));
+
+  await Promise.allSettled(pending);
+}
+
+async function closeMain(listener: Server, vite: ViteDevServer, runtime: DynamicRuntime): Promise<void> {
+  const drain = listener.listening
+    ? new Promise<void>((done) => listener.close(() => done()))
+    : Promise.resolve();
+  let grace: NodeJS.Timeout | undefined;
+  const deadline = new Promise<void>((done) => {
+    grace = setTimeout(() => {
+      listener.closeAllConnections();
+      done();
+    }, 5_000).unref();
+  });
+
+  try {
+    await Promise.race([finishWebBuild(vite), deadline]);
+    await Promise.all([drain, vite.close()]);
+  } finally {
+    clearTimeout(grace);
+    await runtime.close();
+  }
+}
+
+function runtimeApi(
+  runtime: DynamicRuntime,
+  logs: HostLogs,
+  conversations: ConversationStore,
+  uploads: UploadStore,
+  options: Pick<StartDynamicAppOptions, "allowRequest" | "allowAction">,
+): Plugin {
   const chatTurns = new ChatTurns();
   return {
     name: "agent-os-dynamic-runtime-api",
@@ -100,11 +215,30 @@ function runtimeApi(runtime: DynamicRuntime, logs: HostLogs, conversations: Conv
         const url = new URL(request.url ?? "/", "http://agent-os.local");
         if (!url.pathname.startsWith("/api/")) return next();
         try {
+          if (options.allowRequest && options.allowRequest(request) !== true) {
+            return json(response, 403, { error: "Operazione disattivata in questo ambiente." });
+          }
+
           if (request.method === "GET" && url.pathname === "/api/health") {
             return json(response, 200, { status: "ok" });
           }
           if (request.method === "GET" && url.pathname === "/api/runtime") {
             return json(response, 200, runtime.snapshot());
+          }
+          if (request.method === "GET" && url.pathname === "/api/main") {
+            return json(response, 200, await runtime.summaries(url.searchParams.get("locale") ?? "it"));
+          }
+          if (request.method === "GET" && url.pathname === "/api/canvas") {
+            return json(response, 200, await runtime.canvasSuggestions());
+          }
+          if (request.method === "POST" && url.pathname === "/api/canvas/dismiss") {
+            const body = await bodyJson(request) as { instanceId?: unknown; id?: unknown };
+            if (typeof body?.instanceId !== "string" || typeof body.id !== "string" || Object.keys(body).length !== 2) {
+              return json(response, 400, { error: "Invalid suggestion" });
+            }
+
+            const dismissed = await runtime.dismissCanvasSuggestion({ instanceId: body.instanceId, id: body.id });
+            return json(response, 200, { dismissed });
           }
           if (request.method === "GET" && url.pathname === "/api/telemetry") {
             return json(response, 200, runtime.telemetry.snapshot());
@@ -155,6 +289,13 @@ function runtimeApi(runtime: DynamicRuntime, logs: HostLogs, conversations: Conv
             scheduleHostRestart();
             return json(response, 200, { ...snapshot, restarting: true });
           }
+          if (["GET", "HEAD"].includes(request.method ?? "") && url.pathname.startsWith("/api/artifacts/")) {
+            const match = /^\/api\/artifacts\/([a-f0-9]{64})\/([a-f0-9-]{36})$/.exec(url.pathname);
+            const artifact = match && await runtime.downloadArtifact(match[1]!, match[2]!);
+            if (!artifact) return json(response, 404, { error: "Artifact not found" });
+
+            return sendArtifact(request, response, artifact);
+          }
           if (request.method === "POST" && url.pathname === "/api/uploads") {
             const name = decodeURIComponent(String(request.headers["x-file-name"] ?? "file"));
             return json(response, 200, await uploads.save(request, name, String(request.headers["content-type"] ?? "")));
@@ -164,17 +305,28 @@ function runtimeApi(runtime: DynamicRuntime, logs: HostLogs, conversations: Conv
             if (!upload) return json(response, 404, { error: "Unknown file" });
             // Only images render inline; anything else downloads, so an uploaded page can never run in this origin.
             const inline = IMAGE_TYPES.has(upload.attachment.mediaType);
-            response.statusCode = 200;
-            response.setHeader("content-type", inline ? upload.attachment.mediaType : "application/octet-stream");
-            response.setHeader("content-disposition", `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(upload.attachment.name)}`);
-            response.setHeader("x-content-type-options", "nosniff");
-            response.setHeader("cache-control", "private, max-age=31536000, immutable");
-            uploads.open(upload).pipe(response);
+            const { name, mediaType, size } = upload.attachment;
+            downloadHeaders(response, name, inline ? mediaType : "application/octet-stream", inline);
+            response.setHeader("content-length", size);
+            await pipeline(uploads.open(upload), response).catch(() => response.destroy());
             return;
           }
           if (request.method === "POST" && url.pathname === "/api/chat") {
             const body = await bodyJson(request) as { text?: unknown; sessionId?: unknown; turnId?: unknown; attachments?: unknown };
-            const files = (await Promise.all((Array.isArray(body.attachments) ? body.attachments : []).map((id) => uploads.get(String(id))))).filter((upload) => upload !== undefined);
+            const references = body.attachments ?? [];
+            if (!Array.isArray(references) || references.length > maxAttachments || new Set(references).size !== references.length) {
+              throw new Error("Invalid attachment list");
+            }
+
+            // Preserve order and refuse the entire turn rather than silently re-numbering the user's references.
+            const files = await Promise.all(references.map(async (id) => {
+              const file = typeof id === "string" && await uploads.get(id);
+              if (!file) throw new Error("Attachment unavailable");
+
+              return file;
+            }));
+            const issue = attachmentIssue(files.map(({ attachment }) => attachment));
+            if (issue) throw new Error(issue);
             if (typeof body.text !== "string" || (!body.text.trim() && files.length === 0) || typeof body.sessionId !== "string" || !/^[\w-]{1,100}$/.test(body.sessionId)) throw new Error("Invalid chat request");
             const text = body.text.trim();
             const sessionId = body.sessionId;
@@ -185,6 +337,7 @@ function runtimeApi(runtime: DynamicRuntime, logs: HostLogs, conversations: Conv
             chatTurns.start(turnId, async (emit) => {
               const result = await runtime.chat(`${text || "See the attached files."}${note}`, sessionId, (delta) => emit({ delta }), (step) => emit({ step }), {
                 attachments: images,
+                device: webDevice(request),
                 // History and routing keep the words, not the inlined file contents.
                 ...(note ? { originalText: `${text}${text ? " " : ""}[attached: ${attachments.map(({ name }) => name).join(", ")}]` } : {}),
               });
@@ -216,6 +369,23 @@ function runtimeApi(runtime: DynamicRuntime, logs: HostLogs, conversations: Conv
             if (!followTurn(chatTurns, turnId, response)) return json(response, 404, { error: "Unknown chat turn" });
             return;
           }
+          const portMatch = /^\/api\/components\/([^/]+)\/web-port$/.exec(url.pathname);
+          if (request.method === "PUT" && portMatch) {
+            const body = await bodyJson(request);
+            if (!isRecord(body) || (body.webPort !== null && typeof body.webPort !== "number")) {
+              return json(response, 400, { error: "Indica una porta o usa null per disattivarla." });
+            }
+
+            return json(response, 200, await runtime.setWebPort(decodeURIComponent(portMatch[1]!), body.webPort));
+          }
+          const descriptorMatch = /^\/api\/components\/([^/]+)\/descriptor$/.exec(url.pathname);
+          if (request.method === "GET" && descriptorMatch) {
+            const id = decodeURIComponent(descriptorMatch[1]!);
+            const component = runtime.snapshot().components.find((item) => item.instanceId === id);
+            if (!component) return json(response, 404, { error: "Unknown component" });
+
+            return json(response, 200, component);
+          }
           const dataMatch = /^\/api\/components\/([^/]+)\/data$/.exec(url.pathname);
           if (request.method === "GET" && dataMatch) {
             return json(response, 200, await runtime.bridgeData(decodeURIComponent(dataMatch[1]!)));
@@ -224,7 +394,12 @@ function runtimeApi(runtime: DynamicRuntime, logs: HostLogs, conversations: Conv
           if (request.method === "POST" && actionMatch) {
             const body = await bodyJson(request) as { path?: unknown; args?: unknown };
             if (typeof body.path !== "string" || !Array.isArray(body.args)) throw new Error("Invalid component action request");
-            return json(response, 200, await runtime.callAction(decodeURIComponent(actionMatch[1]!), body.path, body.args));
+            const id = decodeURIComponent(actionMatch[1]!);
+            if (options.allowAction && options.allowAction(id, body.path) !== true) {
+              return json(response, 403, { error: "Azione disattivata in questo ambiente." });
+            }
+
+            return json(response, 200, await runtime.callAction(id, body.path, body.args));
           }
           if (request.method === "PUT" && url.pathname === "/api/configuration") {
             const body = await bodyJson(request) as { instanceId?: unknown; config?: unknown };
@@ -318,15 +493,27 @@ function followTurn(chatTurns: ChatTurns, turnId: string, response: ServerRespon
   return true;
 }
 
+/** Authenticated UI hint for display routing only. It never authenticates the user. */
+function webDevice(request: IncomingMessage): string | undefined {
+  const agent = request.headers["user-agent"] ?? "";
+  if (request.headers["x-plaios-client"] === "mac") return "mac";
+  if (/iPad|iPhone|Mobile/i.test(agent)) return "mobile";
+  if (/Macintosh/i.test(agent)) return "mac";
+
+  return;
+}
+
 function bodyJson(request: IncomingMessage): Promise<unknown> {
   return new Promise((resolveBody, reject) => {
     let source = "";
     request.setEncoding("utf8");
     request.on("data", (chunk: string) => {
+      if (source.length > 1_000_000) return;
       source += chunk;
       if (source.length > 1_000_000) reject(new Error("Request body is too large"));
     });
     request.on("end", () => {
+      if (source.length > 1_000_000) return;
       try { resolveBody(source ? JSON.parse(source) : {}); } catch { reject(new Error("Request body must be JSON")); }
     });
     request.on("error", reject);
@@ -337,16 +524,31 @@ function json(response: { statusCode: number; setHeader(name: string, value: str
   response.statusCode = status;
   response.setHeader("content-type", "application/json; charset=utf-8");
   response.setHeader("cache-control", "no-store");
-  response.end(JSON.stringify(value));
+  response.end(JSON.stringify(value) ?? "null");
 }
 
-let handlersInstalled = false;
+const runningServers = new Set<DynamicAppHandle>();
+
+function shutdown(): void {
+  void Promise.allSettled([...runningServers].map((server) => server.close()))
+    .then((results) => process.exit(results.some((result) => result.status === "rejected") ? 1 : 0));
+}
+
 function installSignalHandlers(handle: DynamicAppHandle): void {
-  if (handlersInstalled) return;
-  handlersInstalled = true;
-  const shutdown = () => void handle.close().finally(() => process.exit());
-  process.once("SIGINT", shutdown);
-  process.once("SIGTERM", shutdown);
+  if (!runningServers.size) {
+    process.once("SIGINT", shutdown);
+    process.once("SIGTERM", shutdown);
+  }
+
+  runningServers.add(handle);
+}
+
+function removeSignalHandlers(handle: DynamicAppHandle): void {
+  runningServers.delete(handle);
+  if (runningServers.size) return;
+
+  process.removeListener("SIGINT", shutdown);
+  process.removeListener("SIGTERM", shutdown);
 }
 
 /**

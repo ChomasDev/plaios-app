@@ -7,8 +7,8 @@ import { STAGES } from "./stages.js";
 export function BuildView({ components }: { components: RuntimeComponentDto[] }) {
   const settings = useHostSettings();
   const slots = settings.data?.slots ?? [];
-  return <Page title="Build" intro="Your agent, piece by piece. Add a block from the store, switch one off, or replace a core part.">
-    <ol className="relative ml-2 border-l pl-8">
+  return <Page title="Build" intro="Configura i componenti dell’agente. Apri una scheda per gestirla oppure aggiungi un plugin dallo Store.">
+    <ol className="relative ml-1 border-l pl-4 sm:ml-2 sm:pl-8">
       {STAGES.map((stage, index) => <Stage key={stage.title} stage={stage} index={index} components={components} slots={slots} />)}
     </ol>
   </Page>;

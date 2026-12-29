@@ -1,6 +1,6 @@
 import { cn } from "@plaios/microfrontend";
 import { AnimatePresence, motion } from "framer-motion";
-import { History, LayoutGrid, Package, Settings, X, type LucideIcon } from "lucide-react";
+import { History, House, LayoutGrid, MessageCircle, Orbit, Package, Settings, X, type LucideIcon } from "lucide-react";
 
 import { componentHealth } from "../shared/health.js";
 import { SNAPPY } from "../shared/motion.js";
@@ -23,6 +23,10 @@ export function AppHeader({ route, components, theme, conversations }: { route: 
     <HistoryButton active={route.view === "history"} status={otherStatus(conversations)} />
     <div className="flex items-center gap-1">
       <RuntimeStatus components={components} />
+      <a href="#main" aria-label="Main" className={ICON_BUTTON}><House className="size-4" /></a>
+      {route.view === "canvas"
+        ? <a href="#chat" aria-label="Chat" className={ICON_BUTTON}><MessageCircle className="icon-tilt size-4" /></a>
+        : <a href="#canvas" aria-label="Canvas" className={ICON_BUTTON}><Orbit className="icon-tilt size-4" /></a>}
       <a href="#components" aria-label="Build" className={ICON_BUTTON}><LayoutGrid className="icon-grid size-4" /></a>
       <ThemeToggle dark={theme.dark} onChange={theme.setDark} />
     </div>

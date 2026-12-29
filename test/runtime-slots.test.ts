@@ -27,7 +27,7 @@ test("replaces every component of a kind in place", () => {
   assert.equal(next[1]?.instanceId, "orchestrator:default");
 });
 
-test("keeps instance ids and overlapping config when planning a swap", () => {
+test("changes namespace and drops all private fields when swapping to a different implementation", () => {
   const iface = {
     id: "jev-orchestrator.orchestrator",
     kind: "orchestrator",
@@ -43,7 +43,8 @@ test("keeps instance ids and overlapping config when planning a swap", () => {
       packageName: "@plaios/orchestrator-default",
       version: "0.1.2",
       interfaceId: "orchestrator-default.orchestrator",
-      config: { maxCapabilities: 20, fastPath: true },
+      webPort: 3150,
+      config: { maxCapabilities: 20, fastPath: true, apiKey: "private" },
     }],
     [iface],
     "@plaios/jev-orchestrator",
@@ -53,8 +54,9 @@ test("keeps instance ids and overlapping config when planning a swap", () => {
     package: "@plaios/jev-orchestrator",
     version: "0.1.2",
     interface: "jev-orchestrator.orchestrator",
-    instanceId: "orchestrator:default",
-    config: { maxCapabilities: 20, fastPath: true },
+    instanceId: "orchestrator:jev-orchestrator.orchestrator",
+    webPort: 3150,
+    config: { maxCapabilities: 50 },
   }]);
 });
 

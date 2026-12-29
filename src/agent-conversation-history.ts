@@ -1,107 +1,146 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { InputMessage, Memory, MemoryEntry } from "@plaios/core/domain";
 
+import { memoryUserId, recallForUser, renderContextMemory, selectContextMemories } from "./agent-memory-context.js";
 import {
   findMatchingProtocol,
   parseProtocolRemember,
   protocolConfirmation,
   saveProtocol,
-  type ProtocolMemory,
 } from "./agent-protocols.js";
 
 const CHAT_NAMESPACE = "chat-history";
 const HISTORY_LIMIT = 10;
-const MEMORY_LIMIT = 10;
 const PROACTIVE_LIMIT = 5;
 const PROACTIVE_WINDOW_MS = 6 * 60 * 60 * 1_000;
 
+// Keep guests and anonymous sessions outside the graph namespace of any authenticated user.
+function historyUser(message: InputMessage): string | undefined {
+  if (!message.sessionId?.trim()) return;
+
+  const userId = memoryUserId(message);
+
+  if (userId) return userId;
+
+  const guest = Boolean(message.guest || message.metadata?.guest);
+  const scope = JSON.stringify([guest, message.channel, message.sessionId, message.userId]);
+
+  return "plaios-session:" + createHash("sha256").update(scope).digest("base64url");
+}
+
 export class ConversationHistory {
-  private readonly recalledByMessage = new Map<string, readonly MemoryEntry[]>();
+  private readonly recalled = new WeakMap<InputMessage, readonly MemoryEntry[]>();
 
   constructor(private readonly memory: Memory) {}
 
   async contextualize(message: InputMessage): Promise<InputMessage> {
+    const userId = memoryUserId(message);
+    const guest = Boolean(message.guest || message.metadata?.guest);
+    const currentText = guest ? message.text : lastUserUtterance(originalText(message));
     const [history, memories] = await Promise.all([
       this.loadHistory(message),
-      this.loadRelevantMemories(message),
+      selectContextMemories(this.memory, message, currentText),
     ]);
-    if (memories.length > 0) this.recalledByMessage.set(message.id, memories);
-    else this.recalledByMessage.delete(message.id);
-    const incomingHistory = incomingConversationHistory(message);
-    const storedHistory = history.map((entry) => ({
+    const incoming = guest ? [] : incomingConversationHistory(message);
+    const transcript = guest ? [] : previousTranscriptTurns(originalText(message));
+    const stored = history.map((entry) => ({
       role: String(entry.metadata?.role ?? "message"),
       content: renderContent(entry.content),
     }));
-    const currentText = lastUserUtterance(originalText(message));
-    const remembered = parseProtocolRemember(currentText);
-    if (remembered) await saveProtocol(this.memory as ProtocolMemory, message.userId, remembered);
-    const matched = remembered
-      ? undefined
-      : await findMatchingProtocol(this.memory as ProtocolMemory, message.userId, currentText);
-    const requestText = matched?.expansion ?? currentText;
-    const fromTranscript = previousTranscriptTurns(originalText(message));
-    const conversationHistory = (
-      fromTranscript.length > 0
-        ? fromTranscript
-        : incomingHistory.length > 0
-          ? incomingHistory
-          : storedHistory
-    ).slice(-HISTORY_LIMIT);
-    return {
+    const conversationHistory = (transcript.length ? transcript : incoming.length ? incoming : stored)
+      .slice(-HISTORY_LIMIT);
+
+    const remembered = userId ? parseProtocolRemember(currentText) : undefined;
+
+    if (remembered) await saveProtocol(this.memory, userId, remembered);
+
+    const matched = userId && !remembered
+      ? await findMatchingProtocol(this.memory, userId, currentText)
+      : undefined;
+
+    // Keep an upstream protocolTrigger, which disables the direct-read shortcut.
+    const metadata = { ...message.metadata };
+    delete metadata.protocolRemembered;
+    delete metadata.protocolConfirmation;
+
+    const contextualized: InputMessage = {
       ...message,
       text: buildContext(message.text, conversationHistory, memories, message.createdAt),
       metadata: {
-        ...message.metadata,
-        originalText: requestText,
+        ...metadata,
+        originalText: matched?.expansion ?? currentText,
         conversationHistory,
         historyEntries: conversationHistory.length,
         memoryEntries: memories.length,
-        ...(remembered
-          ? {
-              protocolRemembered: true,
-              protocolTrigger: remembered.trigger,
-              protocolConfirmation: protocolConfirmation(remembered),
-            }
-          : {}),
+        ...(remembered ? {
+          protocolRemembered: true,
+          protocolTrigger: remembered.trigger,
+          protocolConfirmation: protocolConfirmation(remembered),
+        } : {}),
         ...(matched ? { protocolTrigger: matched.trigger } : {}),
       },
     };
+
+    // The runtime stores the enriched input and later replies to the original message.
+    if (memories.length) {
+      this.recalled.set(message, memories);
+      this.recalled.set(contextualized, memories);
+    }
+
+    return contextualized;
   }
 
   async rememberUser(message: InputMessage): Promise<void> {
-    const id = `chat-user-${message.id}`;
-    await this.memory.remember({
-      id,
-      kind: "working",
-      content: originalText(message),
-      createdAt: message.createdAt,
-      userId: message.userId,
-      sessionId: message.sessionId,
-      metadata: { namespace: CHAT_NAMESPACE, role: "user", channel: message.channel, ...proactiveFlag(message) },
-    });
-    await this.linkRecalledContext(id, message.id);
+    await this.rememberTurn(message, "user", originalText(message));
   }
 
   async rememberAssistant(message: InputMessage, content: string): Promise<void> {
-    const id = `chat-assistant-${message.id}-${randomUUID()}`;
-    try {
-      await this.memory.remember({
-        id,
-        kind: "working",
-        content,
-        createdAt: new Date(),
-        userId: message.userId,
-        sessionId: message.sessionId,
-        metadata: { namespace: CHAT_NAMESPACE, role: "assistant", channel: message.channel, ...proactiveFlag(message) },
-      });
-      await this.linkRecalledContext(id, message.id);
-    } finally {
-      this.recalledByMessage.delete(message.id);
-    }
+    await this.rememberTurn(message, "assistant", content);
   }
 
-  clear(sessionId: string): Promise<number> {
+  private async rememberTurn(message: InputMessage, role: "user" | "assistant", content: string): Promise<void> {
+    const userId = historyUser(message);
+
+    if (!userId) return;
+
+    const id = `chat-${role}-${randomUUID()}`;
+
+    await this.memory.remember({
+      id,
+      kind: "working",
+      content,
+      createdAt: role === "user" ? message.createdAt : new Date(),
+      userId,
+      sessionId: message.sessionId,
+      metadata: {
+        namespace: CHAT_NAMESPACE,
+        role,
+        channel: message.channel,
+        sourceMessageId: message.id,
+        ...proactiveFlag(message),
+      },
+    });
+
+    const memory = this.memory;
+    const entries = this.recalled.get(message);
+
+    const associate = memory.associate?.bind(memory);
+    if (!entries || !associate) return;
+
+    await Promise.all(entries.filter((entry) => entry.userId === userId).map((entry, rank) => associate({
+      userId,
+      sourceId: id,
+      targetId: entry.id,
+      type: "retrieved-context",
+      metadata: { rank, score: entry.metadata?.graphScore },
+    })));
+  }
+
+  async clear(sessionId: string, userId?: string): Promise<number> {
+    if (!sessionId?.trim() || !memoryUserId({ userId })) return 0;
+
     return this.memory.clear({
+      userId,
       sessionId,
       kinds: ["working"],
       metadata: { namespace: CHAT_NAMESPACE },
@@ -109,79 +148,43 @@ export class ConversationHistory {
   }
 
   private async loadHistory(message: InputMessage): Promise<MemoryEntry[]> {
+    const userId = historyUser(message);
+
+    if (!userId) return [];
+
     const [entries, proactive] = await Promise.all([
-      this.memory.recall({
+      recallForUser(this.memory, userId, {
         sessionId: message.sessionId,
         kinds: ["working"],
-        metadata: { namespace: CHAT_NAMESPACE },
+        metadata: { namespace: CHAT_NAMESPACE, channel: message.channel },
         limit: HISTORY_LIMIT,
         order: "newest",
       }),
       this.loadProactive(message),
     ]);
     const ids = new Set(entries.map(({ id }) => id));
+
     return [...entries, ...proactive.filter(({ id }) => !ids.has(id))]
       .sort((left, right) => timeOf(left) - timeOf(right))
       .slice(-HISTORY_LIMIT);
   }
 
-  /**
-   * Cron and prediction runs speak first from their own session, so the user's
-   * reply ("sì") arrives in another one. Recent proactive answers join its history.
-   */
+  // A reply to a proactive question often lands in another session.
   private async loadProactive(message: InputMessage): Promise<readonly MemoryEntry[]> {
-    if (!message.userId || message.metadata?.proactive === true) return [];
+    const userId = memoryUserId(message);
+
+    if (!userId || message.metadata?.proactive === true) return [];
+
     const since = message.createdAt.getTime() - PROACTIVE_WINDOW_MS;
-    const entries = await this.memory.recall({
-      userId: message.userId,
+    const entries = await recallForUser(this.memory, userId, {
       kinds: ["working"],
       metadata: { namespace: CHAT_NAMESPACE, role: "assistant", proactive: true },
       limit: PROACTIVE_LIMIT,
       order: "newest",
     });
+
     return entries.filter((entry) => entry.sessionId !== message.sessionId && timeOf(entry) >= since);
   }
-
-  private async loadRelevantMemories(
-    message: InputMessage,
-  ): Promise<readonly MemoryEntry[]> {
-    if (!message.userId) return [];
-    return this.memory.recall({
-      text: originalText(message),
-      kinds: ["semantic", "episodic", "procedural"],
-      userId: message.userId,
-      limit: MEMORY_LIMIT,
-      order: "newest",
-    });
-  }
-
-  private async linkRecalledContext(sourceId: string, messageId: string): Promise<void> {
-    const memory = this.memory;
-    if (!isLinkableMemory(memory)) return;
-    const memories = this.recalledByMessage.get(messageId) ?? [];
-    await Promise.all(memories.map((entry, rank) => memory.link({
-      sourceId,
-      targetId: entry.id,
-      type: "retrieved-context",
-      metadata: {
-        rank,
-        score: entry.metadata?.graphScore,
-      },
-    })));
-  }
-}
-
-interface LinkableMemory extends Memory {
-  link(edge: {
-    sourceId: string;
-    targetId: string;
-    type: string;
-    metadata?: Readonly<Record<string, unknown>>;
-  }): Promise<unknown>;
-}
-
-function isLinkableMemory(memory: Memory): memory is LinkableMemory {
-  return "link" in memory && typeof memory.link === "function";
 }
 
 function incomingConversationHistory(
@@ -257,7 +260,7 @@ function buildContext(
   if (memories.length > 0) {
     sections.push(
       `Relevant memory (currentDate: ${currentDate.toISOString()}):\n` +
-        memories.map(renderMemory).join("\n"),
+        memories.map(renderContextMemory).join("\n"),
     );
   }
   if (history.length > 0) {
@@ -272,20 +275,4 @@ function buildContext(
 
 function renderContent(content: unknown): string {
   return typeof content === "string" ? content : JSON.stringify(content);
-}
-
-function renderMemory(entry: MemoryEntry): string {
-  const addedMemoryDate = validIsoDate(entry.addedMemoryDate ?? entry.createdAt);
-  const factDate = validIsoDate(entry.factDate);
-  const dates = [
-    `addedMemoryDate: ${addedMemoryDate}`,
-    ...(factDate ? [`factDate: ${factDate}`] : []),
-  ].join("; ");
-  return `- [${dates}] ${renderContent(entry.content)}`;
-}
-
-function validIsoDate(value: Date | undefined): string | undefined {
-  if (!value) return undefined;
-  const date = value instanceof Date ? value : new Date(value);
-  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }

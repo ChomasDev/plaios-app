@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { access, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
+import { validateAssetNamespace } from "./asset-access.js";
 import { MODEL_KINDS, isRecord, type DynamicAppConfig, type DynamicComponentConfig } from "./types.js";
 
 export const DEFAULT_CONFIG_FILE = "plaios.yaml";
@@ -15,7 +17,7 @@ export function parseDynamicAppConfig(source: string): DynamicAppConfig {
   const registry = requiredUrl(value.registry, "registry");
   const serverValue = value.server === undefined ? {} : value.server;
   if (!isRecord(serverValue)) throw new Error('PLAIOS config "server" must be an object');
-  const host = optionalText(serverValue.host, "server.host") ?? "0.0.0.0";
+  const host = optionalText(serverValue.host, "server.host") ?? "127.0.0.1";
   const port = optionalPort(serverValue.port) ?? 3100;
   if (!Array.isArray(value.components)) {
     throw new Error('PLAIOS config "components" must be an array');
@@ -62,14 +64,27 @@ export async function loadOrCreateConfig(path: string): Promise<{ config: Dynami
 
 export async function writeDynamicAppConfig(path: string, config: DynamicAppConfig): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, serializeDynamicAppConfig(config), "utf8");
+  const destination = await realpath(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return path;
+  });
+  const temp = join(dirname(destination), "." + basename(destination) + "." + randomUUID() + ".tmp");
+  const source = serializeDynamicAppConfig(config);
+  parseDynamicAppConfig(source);
+
+  try {
+    await writeFile(temp, source, { flag: "wx", mode: 0o600, flush: true });
+    await rename(temp, destination);
+  } finally {
+    await rm(temp, { force: true });
+  }
 }
 
 export function starterConfig(): DynamicAppConfig {
   return {
     schemaVersion: 1,
     registry: process.env.AGENT_OS_REGISTRY ?? DEFAULT_REGISTRY,
-    server: { host: "0.0.0.0", port: 3100 },
+    server: { host: "127.0.0.1", port: 3100 },
     components: [
       {
         package: "@plaios/sqlite",
@@ -148,14 +163,17 @@ function parseComponent(value: unknown, index: number): DynamicComponentConfig {
     version: optionalText(value.version, `components[${index}].version`),
     interface: requiredText(value.interface, `components[${index}].interface`),
     instanceId: optionalText(value.instanceId, `components[${index}].instanceId`),
+    ...(value.webPort !== undefined ? { webPort: optionalPort(value.webPort) } : {}),
+    ...(value.assetNamespace !== undefined ? { assetNamespace: validateAssetNamespace(value.assetNamespace) } : {}),
     enabled: optionalBoolean(value.enabled, `components[${index}].enabled`),
     config,
   });
 }
 
-function requiredUrl(value: unknown, path: string): string {
+export function requiredUrl(value: unknown, path: string): string {
   const text = requiredText(value, path);
   const url = new URL(text);
+  if (url.username || url.password) throw new Error(`${path} must not contain credentials`);
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error(`${path} must use http or https`);
   }

@@ -17,3 +17,20 @@ test("tees console lines into a bounded buffer", () => {
   for (let index = 0; index < 1_100; index += 1) logs.record("info", [index]);
   assert.equal(logs.list().length, 1_000);
 });
+
+test("releasing a capture restores the console even when hosts close out of order", () => {
+  const original = () => undefined;
+  const target = { log: original, warn: original, error: original, info: original, debug: original } as unknown as Console;
+  const first = new HostLogs();
+  const second = new HostLogs();
+  const release = first.capture(target);
+  const next = second.capture(target);
+  release();
+  target.log("second");
+  release();
+
+  assert.equal(first.list().length, 0);
+  assert.equal(second.list().length, 1);
+  next();
+  assert.equal(target.log, original);
+});

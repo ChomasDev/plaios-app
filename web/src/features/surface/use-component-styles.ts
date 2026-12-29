@@ -1,19 +1,58 @@
 import { useEffect, useState } from "react";
 
-const loadedStyles = new Set<string>();
+interface Sheet {
+  users: number;
+  element: HTMLLinkElement;
+  ready: boolean;
+}
 
-/** Loads a plugin's stylesheet once per page and reports when it has applied, so canvases measure a styled container. */
+const sheets = new Map<string, Sheet>();
+
+/** Share a stylesheet while its panels are mounted, then remove its global rules. */
 export function useComponentStyles(styleUrl?: string): boolean {
-  const [ready, setReady] = useState(!styleUrl || loadedStyles.has(styleUrl));
+  const [loaded, setLoaded] = useState<Sheet>();
+
   useEffect(() => {
-    if (!styleUrl || loadedStyles.has(styleUrl)) return;
-    const existing = document.head.querySelector<HTMLLinkElement>(`link[href="${styleUrl}"]`);
-    const link = existing ?? Object.assign(document.createElement("link"), { rel: "stylesheet", href: styleUrl });
-    const done = () => { loadedStyles.add(styleUrl); setReady(true); };
-    link.addEventListener("load", done, { once: true });
-    link.addEventListener("error", done, { once: true });
-    if (!existing) document.head.append(link);
-    return () => { link.removeEventListener("load", done); link.removeEventListener("error", done); };
+    if (!styleUrl) return;
+
+    const sheet = acquire(styleUrl);
+    const done = () => {
+      sheet.ready = true;
+      setLoaded(sheet);
+    };
+
+    if (sheet.ready) done();
+    else {
+      sheet.element.addEventListener("load", done, { once: true });
+      sheet.element.addEventListener("error", done, { once: true });
+    }
+
+    return () => {
+      sheet.element.removeEventListener("load", done);
+      sheet.element.removeEventListener("error", done);
+      if (--sheet.users) return;
+
+      sheets.delete(styleUrl);
+      sheet.element.remove();
+    };
   }, [styleUrl]);
-  return ready;
+
+  return !styleUrl || (loaded !== undefined && loaded === sheets.get(styleUrl));
+}
+
+function acquire(url: string): Sheet {
+  const existing = sheets.get(url);
+  if (existing) {
+    existing.users++;
+    return existing;
+  }
+
+  const element = document.createElement("link");
+  element.rel = "stylesheet";
+  element.href = url;
+  const sheet = { element, users: 1, ready: false };
+  sheets.set(url, sheet);
+  document.head.append(element);
+
+  return sheet;
 }

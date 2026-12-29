@@ -1,4 +1,15 @@
-import type { Capability, CapabilityManifest, CapabilityResult, Memory, MemoryEntry, UIComponentSpec } from "@plaios/core/domain";
+import type {
+  Capability,
+  CapabilityExecutionContext,
+  CapabilityManifest,
+  CapabilityResult,
+  Memory,
+  MemoryEntry,
+  MemoryQuery,
+  UIComponentSpec,
+} from "@plaios/core/domain";
+
+import { memoryUserId, recallForUser } from "./agent-memory-context.js";
 
 export const CONVERSATIONS_ID = "plaios.conversations";
 const CHAT_NAMESPACE = "chat-history";
@@ -40,24 +51,56 @@ export class ConversationsCapability implements Capability<ReadConversationsInpu
     return "`list` → recent conversations with their id, channel, date and first message. `read` with an id → the transcript, oldest first. `search` with a query → matching messages and the conversation they belong to.";
   }
 
-  async execute(input: ReadConversationsInput): Promise<CapabilityResult<{ text: string }>> {
+  async execute(
+    input: ReadConversationsInput,
+    context: CapabilityExecutionContext,
+  ): Promise<CapabilityResult<{ text: string }>> {
+    const userId = memoryUserId(context);
+
+    if (!userId) return failure("IDENTITY_REQUIRED", "Past conversations require an identified user.");
+
+    if (!input || Object.keys(input).some((key) => !["action", "sessionId", "query"].includes(key))) {
+      return failure("VALIDATION_ERROR", "Use only action, sessionId and query.");
+    }
+
     const memory = this.memory();
+
     if (!memory) return failure("NO_MEMORY", "No memory component is running, so no history is kept.");
-    if (input.action === "list") return ok(listConversations(await memory.recall({ kinds: ["working"], metadata: { namespace: CHAT_NAMESPACE }, limit: SCAN_LIMIT, order: "newest" })));
+
+    const recall = (query: MemoryQuery) => recallForUser(memory, userId, {
+      ...query,
+      kinds: ["working"],
+      metadata: { namespace: CHAT_NAMESPACE },
+    });
+
+    if (input.action === "list") {
+      return ok(listConversations(await recall({ limit: SCAN_LIMIT, order: "newest" })));
+    }
+
     if (input.action === "read") {
-      const sessionId = input.sessionId?.trim();
+      const sessionId = typeof input.sessionId === "string" && input.sessionId.trim();
+
       if (!sessionId) return failure("VALIDATION_ERROR", "read needs the sessionId from list or search.");
-      const entries = await memory.recall({ sessionId, kinds: ["working"], metadata: { namespace: CHAT_NAMESPACE }, limit: READ_LIMIT, order: "newest" });
-      if (entries.length === 0) return failure("NOT_FOUND", `No conversation "${sessionId}".`);
-      return ok([`Conversation ${sessionId}, oldest first:`, ...[...entries].sort(byTime).map(line)].join("\n"));
+
+      const entries = await recall({ sessionId, limit: READ_LIMIT, order: "newest" });
+
+      if (!entries.length) return failure("NOT_FOUND", `No conversation "${sessionId}".`);
+
+      return ok([`Conversation ${sessionId}, oldest first:`, ...entries.sort(byTime).map((entry) => line(entry))].join("\n"));
     }
+
     if (input.action === "search") {
-      const query = input.query?.trim();
+      const query = typeof input.query === "string" && input.query.trim();
+
       if (!query) return failure("VALIDATION_ERROR", "search needs a query.");
-      const entries = await memory.recall({ text: query, kinds: ["working"], metadata: { namespace: CHAT_NAMESPACE }, limit: 30 });
-      if (entries.length === 0) return ok(`Nothing about "${query}" in past conversations.`);
-      return ok(entries.map((entry) => `${line(entry)}  (conversation ${entry.sessionId})`).join("\n"));
+
+      const entries = await recall({ text: query, limit: 30 });
+
+      if (!entries.length) return ok(`Nothing about "${query}" in past conversations.`);
+
+      return ok(entries.map((entry) => `${line(entry, MESSAGE_CHARS)}  (conversation ${entry.sessionId})`).join("\n"));
     }
+
     return failure("VALIDATION_ERROR", "action must be list, read or search.");
   }
 }
@@ -77,8 +120,13 @@ export function listConversations(entries: readonly MemoryEntry[]): string {
   }).join("\n");
 }
 
-function line(entry: MemoryEntry): string {
-  return `[${iso(entry.createdAt)}] ${String(entry.metadata?.role ?? "?").toUpperCase()}: ${text(entry).slice(0, MESSAGE_CHARS)}`;
+/** `read` returns whole messages; a `search` snippet says how much it left out instead of ending mid-sentence. */
+function line(entry: MemoryEntry, limit = Number.POSITIVE_INFINITY): string {
+  const body = text(entry);
+  const shown = body.length > limit
+    ? `${body.slice(0, limit)}… [${body.length - limit} more chars: read this conversation for the full message]`
+    : body;
+  return `[${iso(entry.createdAt)}] ${String(entry.metadata?.role ?? "?").toUpperCase()}: ${shown}`;
 }
 
 function text(entry: MemoryEntry): string {

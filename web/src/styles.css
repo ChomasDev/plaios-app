@@ -94,3 +94,28 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .shimmer-text { animation: none; color: inherit; background: none; }
 }
+
+/* Canvas: slow clouds over the hour's sky, and a thin hour slider. */
+.canvas-clouds {
+  background:
+    radial-gradient(35% 30% at 30% 30%, rgb(255 255 255 / 0.55), transparent 70%),
+    radial-gradient(30% 25% at 70% 40%, rgb(255 255 255 / 0.4), transparent 70%),
+    radial-gradient(40% 30% at 50% 70%, rgb(255 255 255 / 0.3), transparent 70%);
+  filter: blur(30px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .canvas-clouds { animation: canvas-drift 40s ease-in-out infinite alternate; }
+}
+@keyframes canvas-drift { from { transform: translate3d(-4%, -2%, 0) scale(1); } to { transform: translate3d(4%, 3%, 0) scale(1.08); } }
+
+.canvas-range {
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 25%, transparent);
+  cursor: pointer;
+}
+.canvas-range:hover,
+.canvas-range:focus-visible { background: color-mix(in srgb, currentColor 45%, transparent); }
+.canvas-range::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 999px; background: currentColor; }
+.canvas-range::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 999px; background: currentColor; }

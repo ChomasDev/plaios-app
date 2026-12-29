@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { assertPluginPackage } from "./plugin-boundary.js";
 import type { DynamicComponentConfig } from "./types.js";
 
 export async function installConfiguredPackages(
@@ -12,6 +13,8 @@ export async function installConfiguredPackages(
   await initializeRuntimeRoot(runtimeRoot);
   const packages = new Map<string, string | undefined>();
   for (const component of components) {
+    assertPackageName(component.package);
+    assertRegistryVersion(component.version);
     const existing = packages.get(component.package);
     if (packages.has(component.package) && existing !== component.version) {
       throw new Error(`Package ${component.package} is configured with conflicting versions`);
@@ -25,7 +28,8 @@ export async function installConfiguredPackages(
     }
     const specifier = `${packageName}@${version ?? "latest"}`;
     console.log(`[dynamic] installing ${specifier} from ${registry}`);
-    await run("pnpm", ["--dir", runtimeRoot, "add", "--save-exact", specifier, "--registry", registry]);
+    await run("pnpm", ["--dir", runtimeRoot, "add", "--ignore-scripts", "--save-exact", specifier, "--registry", registry]);
+    assertPluginPackage(installedPackageRoot(runtimeRoot, packageName), packageName);
   }
 }
 
@@ -36,16 +40,25 @@ export async function installRuntimePackage(
   version = "latest",
 ): Promise<void> {
   assertPackageName(packageName);
+  assertRegistryVersion(version);
   await initializeRuntimeRoot(runtimeRoot);
   await run("pnpm", [
     "--dir",
     runtimeRoot,
     "add",
+    "--ignore-scripts",
     "--save-exact",
     `${packageName}@${version}`,
     "--registry",
     registry,
   ]);
+  assertPluginPackage(installedPackageRoot(runtimeRoot, packageName), packageName);
+}
+
+export function assertRegistryVersion(version = "latest"): void {
+  if (!/^[~^]?[a-zA-Z0-9][a-zA-Z0-9.+_-]*$/.test(version)) {
+    throw new Error("Expected an npm version or registry tag");
+  }
 }
 
 export async function uninstallRuntimePackage(
@@ -54,7 +67,7 @@ export async function uninstallRuntimePackage(
 ): Promise<void> {
   assertPackageName(packageName);
   await initializeRuntimeRoot(runtimeRoot);
-  await run("pnpm", ["--dir", runtimeRoot, "remove", packageName]);
+  await run("pnpm", ["--dir", runtimeRoot, "remove", "--ignore-scripts", packageName]);
 }
 
 export function assertPackageName(packageName: string): void {

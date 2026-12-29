@@ -3,6 +3,7 @@ import { cn } from "@plaios/microfrontend";
 import { ArrowUp, LoaderCircle, Paperclip, Upload } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from "react";
 
+import { attachmentIssue } from "../../../../src/attachment-limits.js";
 import { uploadFile } from "../../shared/api.js";
 import { SNAPPY } from "../../shared/motion.js";
 import type { ChatAttachmentDto } from "../../shared/types.js";
@@ -13,15 +14,22 @@ export function Composer({ busy, onSend }: { busy: boolean; onSend(text: string,
   const [draft, setDraft] = useState("");
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [dragging, setDragging] = useState(false);
+  const [limit, setLimit] = useState<string>();
   const textarea = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const text = draft.trim();
+  const invalid = files.find((file) => file.error);
   const uploading = files.some((file) => !file.attachment && !file.error);
   const ready = files.flatMap((file) => file.attachment ? [file.attachment] : []);
   useLayoutEffect(() => autosize(textarea.current), [draft]);
 
   const add = (list: FileList | File[]) => {
-    for (const file of Array.from(list)) {
+    const selected = Array.from(list);
+    const issue = attachmentIssue([...files, ...selected]);
+    setLimit(issue);
+    if (issue) return;
+
+    for (const file of selected) {
       const key = `${file.name}-${file.size}-${Math.random().toString(36).slice(2)}`;
       const preview = IMAGE_TYPES.has(file.type) ? URL.createObjectURL(file) : undefined;
       setFiles((current) => [...current, { key, name: file.name, size: file.size, type: file.type, preview }]);
@@ -30,14 +38,18 @@ export function Composer({ busy, onSend }: { busy: boolean; onSend(text: string,
         .catch((error: unknown) => setFiles((current) => current.map((item) => item.key === key ? { ...item, error: error instanceof Error ? error.message : String(error) } : item)));
     }
   };
-  const remove = (key: string) => setFiles((current) => {
-    const gone = current.find((file) => file.key === key);
-    if (gone?.preview) URL.revokeObjectURL(gone.preview);
-    return current.filter((file) => file.key !== key);
-  });
+  const remove = (key: string) => {
+    setLimit(undefined);
+    setFiles((current) => {
+      const gone = current.find((file) => file.key === key);
+      if (gone?.preview) URL.revokeObjectURL(gone.preview);
+      return current.filter((file) => file.key !== key);
+    });
+  };
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
-    if ((!text && ready.length === 0) || busy || uploading) return;
+    if ((!text && ready.length === 0) || busy || uploading || invalid) return;
+    setLimit(undefined);
     setDraft("");
     for (const file of files) if (file.preview) URL.revokeObjectURL(file.preview);
     setFiles([]);
@@ -92,8 +104,8 @@ export function Composer({ busy, onSend }: { busy: boolean; onSend(text: string,
     >
       <div className="flex flex-col items-center gap-3 rounded-3xl border-2 border-dashed border-foreground/30 px-16 py-12 text-center">
         <Upload className="size-6 text-muted-foreground" />
-        <p className="text-base font-medium">Drop files to attach</p>
-        <p className="text-sm text-muted-foreground">Images go to the model as images; other files by path, short text inline.</p>
+        <p className="text-base font-medium">Rilascia i file per allegarli</p>
+        <p className="text-sm text-muted-foreground">Fino a 10 file, 25 MB per file e 50 MB in totale. Il modello riceve immagini e testi brevi.</p>
       </div>
     </motion.div> : null}
   </AnimatePresence>
@@ -101,6 +113,11 @@ export function Composer({ busy, onSend }: { busy: boolean; onSend(text: string,
     onSubmit={submit}
     className={cn("rounded-2xl border bg-card p-2 pl-3 shadow-sm transition-[border-color,box-shadow] duration-200 focus-within:border-foreground/25 focus-within:shadow-md", dragging && "border-foreground/40")}
   >
+    {limit || invalid ? (
+      <p className="px-1 pb-2 text-sm text-destructive" role="alert">
+        {limit ?? ("Caricamento non riuscito per " + invalid?.name + ". Rimuovi il file e riprova.")}
+      </p>
+    ) : null}
     <div className="pl-1"><PendingFiles files={files} onRemove={remove} /></div>
     <div className="flex items-end gap-2">
     <input ref={picker} type="file" multiple hidden onChange={(event) => { if (event.target.files) add(event.target.files); event.target.value = ""; }} />
@@ -117,7 +134,7 @@ export function Composer({ busy, onSend }: { busy: boolean; onSend(text: string,
       onKeyDown={onKeyDown}
       onPaste={onPaste}
     />
-    <SendButton busy={busy || uploading} disabled={(!text && ready.length === 0) || busy || uploading} />
+    <SendButton busy={busy || uploading} disabled={(!text && ready.length === 0) || busy || uploading || !!invalid} />
     </div>
   </form>
   </>;

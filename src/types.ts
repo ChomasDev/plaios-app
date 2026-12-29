@@ -1,4 +1,9 @@
+import type { TurnUsage } from "@plaios/core/domain";
+
 export type InterfaceKind =
+  | "events"
+  | "approvals"
+  | "context"
   | "env"
   | "system1"
   | "system2"
@@ -12,6 +17,9 @@ export type InterfaceKind =
   | "action";
 
 export const INTERFACE_KINDS: readonly InterfaceKind[] = [
+  "events",
+  "approvals",
+  "context",
   "env",
   "system1",
   "system2",
@@ -26,6 +34,9 @@ export const INTERFACE_KINDS: readonly InterfaceKind[] = [
 ];
 
 export const CORE_KINDS: readonly InterfaceKind[] = [
+  "events",
+  "approvals",
+  "context",
   "env",
   "system1",
   "system2",
@@ -36,7 +47,7 @@ export const CORE_KINDS: readonly InterfaceKind[] = [
   "agent",
 ];
 
-export const TOGGLE_KINDS: readonly InterfaceKind[] = ["input", "output", "action"];
+export const TOGGLE_KINDS: readonly InterfaceKind[] = ["input", "output", "action", "context", "system1"];
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -47,6 +58,9 @@ export interface DynamicComponentConfig {
   version?: string;
   interface: string;
   instanceId?: string;
+  webPort?: number;
+  /** Operator grant. An installed plugin cannot select this in its manifest or config. */
+  assetNamespace?: string;
   enabled?: boolean;
   config?: Record<string, unknown>;
 }
@@ -67,6 +81,7 @@ export type ModelKind = "system1" | "system2";
 export const MODEL_KINDS: readonly ModelKind[] = ["system1", "system2"];
 
 export interface ManifestWebSurface {
+  canvas?: "scene" | "chat";
   entry: string;
   export: string;
   styles?: string;
@@ -85,6 +100,7 @@ export interface DynamicManifestInterface {
   web?: ManifestWebSurface;
   config?: readonly Record<string, unknown>[];
   required?: readonly string[];
+  environmentKeys?: readonly string[];
   optional?: readonly string[];
   startup?: { when: "always" | "ifConfigured" | "manual" };
 }
@@ -99,6 +115,7 @@ export interface DynamicPackageManifest {
 }
 
 export interface RuntimeWebSurface {
+  canvas?: ManifestWebSurface["canvas"];
   moduleUrl: string;
   exportName: string;
   styleUrl?: string;
@@ -116,6 +133,10 @@ export interface RuntimeComponentDto {
   configFields?: readonly Record<string, unknown>[];
   web?: RuntimeWebSurface;
   hasDataBridge: boolean;
+  chatComponents?: readonly OpenUIComponentSpec[];
+  webPort?: number;
+  webPortError?: string;
+  contributesToMain?: boolean;
   /** Message channel for input/output components, read from the running instance. */
   channel?: string;
   enabled: boolean;
@@ -223,12 +244,15 @@ export interface ChatStep {
 
 export interface HostLogEntry { seq: number; at: string; level: "debug" | "info" | "warn" | "error"; text: string }
 
-export interface AgentRunDto {
+export interface AgentRunDto extends TurnUsage {
   at: string;
   channel: string;
   outputChannel?: string;
   capabilityIds: string[];
   durationMs: number;
+  contextMs?: number;
+  routeMs?: number;
+  firstTokenMs?: number;
   ok: boolean;
   error?: string;
 }

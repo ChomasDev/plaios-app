@@ -101,7 +101,7 @@ export class WebChat implements InputInterface, OutputInterface {
   }
 
   /** `input` carries attachments: images for the model, and the text the history keeps instead of inlined files. */
-  async ask(text: string, sessionId: string, onDelta?: (delta: string) => void, onStep?: (step: ChatStep) => void, input: { attachments?: InputAttachment[]; originalText?: string } = {}): Promise<{ text: string; capabilityIds: string[] }> {
+  async ask(text: string, sessionId: string, onDelta?: (delta: string) => void, onStep?: (step: ChatStep) => void, input: { attachments?: InputAttachment[]; originalText?: string; device?: string } = {}): Promise<{ text: string; capabilityIds: string[] }> {
     const listener = this.listener;
     if (!listener) throw new Error("Message runtime is not running");
     const pending: PendingChat = { chunks: [], onDelta, onStep, thoughts: new Map(), thoughtCount: 0 };
@@ -115,7 +115,11 @@ export class WebChat implements InputInterface, OutputInterface {
       text,
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       createdAt: new Date(),
-      metadata: { preferredOutputChannel: this.channel, ...(input.originalText ? { originalText: input.originalText } : {}) },
+      metadata: {
+        preferredOutputChannel: this.channel,
+        ...(input.device ? { device: input.device } : {}),
+        ...(input.originalText ? { originalText: input.originalText } : {}),
+      },
     }));
     return { text: pending.chunks.join(""), capabilityIds: pending.run?.capabilityIds ?? [] };
   }

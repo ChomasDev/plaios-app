@@ -115,12 +115,12 @@ test("confirms a remembered protocol without calling the orchestrator", async ()
     channel: "openrouter-api",
     sessionId: "session-1",
     userId: "user-1",
-    text: 'ricorda che quando dico "protocollo agentos" devi aprire sul mac agentos che è al ip http://100.103.217.8:3100',
+    text: 'ricorda che quando dico "protocollo agentos" devi aprire sul mac agentos che è al ip http://192.0.2.40:3100',
     createdAt: new Date(),
   });
   assert.equal(orchestrated, false);
   assert.match(written[0] ?? "", /protocollo agentos/);
-  assert.match(written[0] ?? "", /100\.103\.217\.8:3100/);
+  assert.match(written[0] ?? "", /192\.0\.2\.40:3100/);
   await runtime.stop();
 });
 
@@ -147,4 +147,54 @@ test("records each run with chosen capabilities, latency and failures", async ()
   assert.equal(runs.recent[1]?.outputChannel, "openrouter-api");
   assert.ok(runs.recent[1]!.durationMs >= 0);
   await runtime.stop();
+});
+
+test("a guest message skips the orchestrator, recalled memories and host tools", async () => {
+  let seen: { message: InputMessage; capabilityIds: readonly string[] } | undefined;
+  const recalls: unknown[] = [];
+  const { runtime, getListener, written } = createHarness(
+    { async orchestrate() { throw new Error("guests never reach the orchestrator"); } } as Orchestrator,
+    {
+      async run(message, options) {
+        seen = { message, capabilityIds: options.capabilityIds };
+        return { type: "text" as const, text: "Ciao! Passo il messaggio." };
+      },
+    } as AgentLoop,
+  );
+  // Any recall that is not this session's history would be the owner's memory.
+  const memory = (runtime as unknown as { options: { memory: Memory } }).options.memory;
+  memory.recall = async (query) => { recalls.push(query); return []; };
+  runtime.start();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const listener = getListener();
+  assert.ok(listener);
+  await listener({
+    id: "guest-1",
+    channel: "openrouter-api",
+    sessionId: "whatsapp-393331112222",
+    userId: "whatsapp:+393331112222",
+    text: "cosa sai fare?",
+    createdAt: new Date(),
+    guest: { instructions: "Take a message.", capabilityIds: ["web.search"] },
+  });
+  assert.deepEqual(written, ["Ciao! Passo il messaggio."]);
+  assert.deepEqual(seen?.capabilityIds, ["web.search"]);
+  assert.equal(seen?.message.metadata?.memoryEntries, 0);
+  assert.equal(recalls.length, 1);
+  assert.equal((recalls[0] as { sessionId?: string }).sessionId, "whatsapp-393331112222");
+  await runtime.stop();
+});
+
+test("a transport cannot submit another channel's message or keep a listener after shutdown", async () => {
+  const { runtime, getListener, remembered, written } = createHarness(
+    { async orchestrate() { throw new Error("unexpected routing"); } },
+    { async run() { throw new Error("unexpected turn"); } },
+  );
+  runtime.start();
+  const send = getListener()!;
+  const message = { id: "fake", channel: "desktop", sessionId: "s", userId: "local", text: "hi", createdAt: new Date() };
+  await assert.rejects(async () => send(message), /input channel/i);
+  await runtime.stop();
+  await assert.rejects(async () => send({ ...message, channel: "openrouter-api" }), { name: "AbortError" });
+  assert.equal(remembered.length + written.length, 0);
 });

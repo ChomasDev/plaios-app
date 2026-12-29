@@ -39,6 +39,9 @@ export const EDGES: DiagramEdge[] = [
 export const MESSAGE_PATH = "M170 242H800";
 
 export const DESCRIPTIONS: Record<InterfaceKind, string> = {
+  events: "Delivers changes to subscribed components.",
+  approvals: "Checks protected actions before a tool runs.",
+  context: "Adds relevant project and skill context to a turn.",
   input: "Where messages come from: Telegram, the API, cron jobs and this chat. Each runs on its own and restarts a second after it fails.",
   memory: "Before every turn it recalls the session history and relevant facts in parallel. Afterwards it saves both turns and anything worth remembering.",
   orchestrator: "Decides which capabilities the agent may use, where the answer goes, what to remember, and whether the model can be skipped entirely.",

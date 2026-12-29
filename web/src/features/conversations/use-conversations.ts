@@ -54,6 +54,8 @@ function merge(summaries: ConversationSummaryDto[], local: Conversation[]): Conv
 export function useConversations() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentId, setCurrentId] = useState(uid);
+  // Streams survive navigation between Chat and Voce. Only one reader should update each turn.
+  const followed = useRef(new Set<number>());
   const loading = useRef(new Set<string>());
 
   const refresh = useCallback(async () => {
@@ -126,6 +128,7 @@ export function useConversations() {
     conversations,
     currentId,
     turns: current?.turns ?? NO_TURNS,
+    followed,
     select: setCurrentId,
     startNew,
     load,

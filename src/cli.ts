@@ -62,10 +62,15 @@ export async function runStart(argv: readonly string[], currentDirectory = proce
 `);
 }
 
-const isEntrypoint = process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isEntrypoint) {
-  runStart(process.argv.slice(2)).catch((error: unknown) => {
+export async function runCli(): Promise<void> {
+  try {
+    await runStart(process.argv.slice(2));
+  } catch (error) {
     console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
-  });
+  }
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void runCli();
 }

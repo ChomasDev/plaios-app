@@ -11,7 +11,7 @@ import { StatusDot } from "../../shared/ui/status-dot.js";
 import { splitName } from "../store/package-format.js";
 
 /** In the order a message meets them. */
-const ORDER: InterfaceKind[] = ["env", "database", "memory", "discovery", "system1", "system2", "orchestrator", "agent"];
+const ORDER: InterfaceKind[] = ["events", "approvals", "context", "env", "database", "memory", "discovery", "system1", "system2", "orchestrator", "agent"];
 const PURPOSE: Partial<Record<InterfaceKind, string>> = {
   env: "Settings and secrets every part reads.",
   database: "Where components keep their tables.",

@@ -1,3 +1,5 @@
+import type { Memory, MemoryIndex } from "@plaios/core/domain";
+import { memoryUserId, recallForUser } from "./agent-memory-context.js";
 import { isRecord } from "./types.js";
 
 export interface ProtocolDefinition {
@@ -8,39 +10,7 @@ export interface ProtocolDefinition {
   device?: string;
 }
 
-export interface ProtocolMemory {
-  remember?(entry: {
-    id: string;
-    kind: "procedural";
-    content: string;
-    createdAt: Date;
-    userId?: string;
-    metadata: Record<string, unknown>;
-  }): Promise<void>;
-  recall?(query: {
-    text?: string;
-    kinds?: readonly string[];
-    userId?: string;
-    limit?: number;
-    metadata?: Record<string, unknown>;
-  }): Promise<readonly { content?: unknown; metadata?: Readonly<Record<string, unknown>> }[]>;
-  upsertNode?(node: {
-    id: string;
-    type: string;
-    label: string;
-    data: Record<string, unknown>;
-    userId?: string;
-    kind: "procedural";
-    metadata: Record<string, unknown>;
-  }): Promise<unknown>;
-  listNodes?(query?: { type?: string; userId?: string }): Promise<readonly {
-    type: string;
-    label: string;
-    data?: unknown;
-    metadata?: Readonly<Record<string, unknown>>;
-    userId?: string;
-  }[]>;
-}
+export type ProtocolMemory = Partial<Pick<Memory, "recall" | "remember"> & Pick<MemoryIndex, "listNodes">>;
 
 export function parseProtocolRemember(text: string): ProtocolDefinition | undefined {
   const trimmed = text.trim();
@@ -91,7 +61,8 @@ export async function saveProtocol(
   userId: string | undefined,
   protocol: ProtocolDefinition,
 ): Promise<void> {
-  if (!memory) return;
+  if (!memory || !userId || !memoryUserId({ userId })) return;
+
   const metadata = {
     namespace: "protocol",
     trigger: protocol.trigger,
@@ -100,25 +71,18 @@ export async function saveProtocol(
     ...(protocol.url ? { url: protocol.url } : {}),
     ...(protocol.device ? { device: protocol.device } : {}),
   };
-  if (typeof memory.upsertNode === "function") {
-    await memory.upsertNode({
-      id: "",
-      type: "protocol",
-      label: protocol.trigger,
-      data: { ...metadata },
-      ...(userId ? { userId } : {}),
-      kind: "procedural",
-      metadata,
-    });
-  }
+
   if (typeof memory.remember === "function") {
     await memory.remember({
-      id: `protocol:${slug(protocol.trigger)}`,
+      id: `protocol:${encodeURIComponent(userId)}:${slug(protocol.trigger)}`,
       kind: "procedural",
       content: `When the user says "${protocol.trigger}", ${protocol.expansion}`,
       createdAt: new Date(),
-      ...(userId ? { userId } : {}),
-      metadata,
+      userId,
+      metadata: {
+        ...metadata,
+        entities: [{ type: "protocol", name: protocol.trigger, data: metadata }],
+      },
     });
   }
 }
@@ -128,31 +92,40 @@ export async function findMatchingProtocol(
   userId: string | undefined,
   utterance: string,
 ): Promise<ProtocolDefinition | undefined> {
-  if (!memory) return undefined;
+  if (!memory || !userId || !memoryUserId({ userId })) return;
+
   const protocols = await loadProtocols(memory, userId, utterance);
   return protocols.find((protocol) => matchProtocolTrigger(utterance, protocol.trigger));
 }
 
 async function loadProtocols(
   memory: ProtocolMemory,
-  userId: string | undefined,
+  userId: string,
   utterance: string,
 ): Promise<ProtocolDefinition[]> {
   const found: ProtocolDefinition[] = [];
-  if (typeof memory.listNodes === "function") {
-    const nodes = await memory.listNodes({ type: "protocol", ...(userId ? { userId } : {}) });
-    for (const node of nodes) pushProtocol(found, fromNode(node));
+
+  if (memory.listNodes) {
+    const nodes = await memory.listNodes({ type: "protocol", userId });
+
+    for (const node of nodes) {
+      if (node.type !== "protocol" || memoryUserId(node) !== userId) continue;
+
+      pushProtocol(found, fromNode(node));
+    }
   }
-  if (found.length === 0 && typeof memory.recall === "function") {
-    const entries = await memory.recall({
+
+  if (!found.length) {
+    const entries = await recallForUser(memory, userId, {
       text: utterance,
       kinds: ["procedural"],
-      ...(userId ? { userId } : {}),
       limit: 20,
       metadata: { namespace: "protocol" },
     });
+
     for (const entry of entries) pushProtocol(found, fromEntry(entry));
   }
+
   return found;
 }
 

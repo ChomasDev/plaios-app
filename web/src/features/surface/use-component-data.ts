@@ -9,10 +9,20 @@ export const componentDataKey = (instanceId: string) => ["component-data", insta
 export function useComponentData(component: RuntimeComponentDto) {
   const queryClient = useQueryClient();
   const key = componentDataKey(component.instanceId);
-  const refresh = () => queryClient.invalidateQueries({ queryKey: key });
+  const refresh = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: key }),
+    queryClient.invalidateQueries({ queryKey: ["main"] }),
+  ]);
   return useQuery({
     queryKey: key,
-    queryFn: async () => hydrateBridge(await requestJson<unknown>(`/api/components/${encodeURIComponent(component.instanceId)}/data`), component.instanceId, refresh),
+    queryFn: async ({ signal }) => {
+      const url = "/api/components/" + encodeURIComponent(component.instanceId) + "/data";
+      const data = await requestJson<unknown>(url, { signal });
+
+      return hydrateBridge(data, component.instanceId, refresh);
+    },
+    gcTime: 0,
+    retry: 1,
     enabled: component.hasDataBridge,
   });
 }
@@ -30,7 +40,7 @@ function isActionMarker(value: object): value is BridgeActionMarker {
 
 /** Functions under `queries` only read (camera stills, lookups), so they skip the refresh every other action triggers. */
 function bridgeAction(path: string, instanceId: string, afterAction: () => unknown) {
-  const readOnly = path.startsWith("queries.");
+  const readOnly = path.startsWith("queries.") || path === "actions.refresh";
   return async (...args: unknown[]) => {
     const result = await postJson(`/api/components/${encodeURIComponent(instanceId)}/action`, { path, args });
     if (!readOnly) await afterAction();

@@ -1,9 +1,20 @@
 import { readFile } from "node:fs/promises";
-import { join, resolve, sep } from "node:path";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type {
   AgentLoop,
+  ApprovalGate,
+  Capability,
   CapabilityDiscovery,
+  CanvasDismissal,
+  CanvasEntry,
+  ContextProvider,
+  Environment,
+  EventBus,
+  EventBusProvider,
+  MainEntry,
+  System1,
+  System2,
   Database,
   DatabaseProvider,
   InputInterface,
@@ -12,23 +23,34 @@ import type {
   OutputInterface,
 } from "@plaios/core";
 
+import { ArtifactStore } from "./artifact-store.js";
+import { storageKey, validateAssetNamespace } from "./asset-access.js";
+import { CanvasRegistry, contributesToCanvas } from "./canvas-directory.js";
+import { CapabilityAccess } from "./capability-access.js";
+import { chatComponents } from "./chat-components.js";
+import { componentOptions, validateComponentConfig } from "./component-options.js";
+import { contributesToMain, MainRegistry } from "./main-directory.js";
+import { PluginBoundary, PluginBoundaryError, resolvePluginEntry } from "./plugin-boundary.js";
+import { PluginPorts } from "./plugin-ports.js";
 import { AgentRuntime } from "./agent-runtime.js";
 import { CapabilityDocsCapability, type CapabilityDocsEntry } from "./capability-docs.js";
 import { ConversationsCapability } from "./conversations-capability.js";
 import { PlanCapability } from "./plan.js";
 import { SubagentsCapability } from "./subagents.js";
+import { sameImplementation, transportRole, type TransportRole } from "./transport-role.js";
 import { Telemetry } from "./telemetry.js";
 import { WebChat } from "./web-chat.js";
-import { writeDynamicAppConfig } from "./config.js";
+import { requiredUrl, writeDynamicAppConfig } from "./config.js";
+import { mergeConfig, publicConfig } from "./public-config.js";
+import { RuntimePackages, addInterfaces } from "./runtime-packages.js";
+import { configurePort, instanceConfig, RuntimeChanges } from "./runtime-changes.js";
 import { readHostSettings } from "./host-settings.js";
 import {
   assertPackageName,
-  installRuntimePackage,
   installedPackageRoot,
-  uninstallRuntimePackage,
 } from "./installer.js";
 import { loadPackageManifest } from "./manifest.js";
-import { buildRuntimeSlots, manifestDefaults, planKindReplacement, replaceKindComponents } from "./runtime-slots.js";
+import { buildRuntimeSlots, planKindReplacement, replaceKindComponents } from "./runtime-slots.js";
 import { searchRegistry } from "./store-catalog.js";
 import type {
   BridgeActionMarker,
@@ -36,7 +58,6 @@ import type {
   DynamicAppConfig,
   DynamicComponentConfig,
   DynamicManifestInterface,
-  DynamicPackageManifest,
   HostSettingsDto,
   InterfaceKind,
   ManifestWebSurface,
@@ -45,15 +66,17 @@ import type {
   RuntimeWebSurface,
   OpenUIComponentSpec,
 } from "./types.js";
-import { INTERFACE_KINDS, MODEL_KINDS, TOGGLE_KINDS, type ModelKind } from "./types.js";
+import { CORE_KINDS, INTERFACE_KINDS, MODEL_KINDS, TOGGLE_KINDS, type ModelKind } from "./types.js";
 
 /** The message runtime uses one of each; extra ones are ignored. */
-const SINGLETON_KINDS: readonly InterfaceKind[] = ["memory", "orchestrator", "agent"];
+const SINGLETON_KINDS: readonly InterfaceKind[] = ["memory", "orchestrator", "agent", "events", "approvals", "database", "discovery"];
 
 type RuntimeModule = Record<string, unknown>;
 type Constructor = new (options?: Record<string, unknown>) => unknown;
 
 interface LoadedComponent {
+  role: TransportRole;
+  lifetime: AbortController;
   definition: DynamicComponentConfig;
   descriptor: RuntimeComponentDto;
   manifestInterface: DynamicManifestInterface;
@@ -71,11 +94,76 @@ interface InstalledPackageJson {
 
 export class DynamicRuntime {
   private components: LoadedComponent[] = [];
+  private readonly changes = new RuntimeChanges();
   private readonly actions = new Map<string, Map<string, RegisteredAction>>();
   private agentRuntime?: AgentRuntime;
   private webChat?: WebChat;
   private readonly hostDatabases = new Map<string, { provider: unknown; view: Database }>();
   readonly telemetry = new Telemetry();
+  readonly pluginBoundary = new PluginBoundary();
+  private portals?: PluginPorts;
+  private generation = new AbortController();
+  private access?: CapabilityAccess;
+  private readonly main = new MainRegistry(
+    () => this.components.flatMap(({ descriptor, instance, lifetime }) => {
+      if (!descriptor.enabled || lifetime.signal.aborted || !contributesToMain(instance)) return [];
+
+      return [{ instanceId: descriptor.instanceId, contributor: instance, lifetime: lifetime.signal }];
+    }),
+    () => this.ownerId(),
+  );
+
+  private readonly canvas = new CanvasRegistry(
+    () => this.components.flatMap(({ descriptor, instance, lifetime }) => {
+      if (!descriptor.enabled || lifetime.signal.aborted || !contributesToCanvas(instance)) return [];
+
+      return [{ instanceId: descriptor.instanceId, contributor: instance }];
+    }),
+    () => this.ownerId(),
+  );
+
+  async canvasSuggestions(): Promise<readonly CanvasEntry[]> {
+    const userId = this.ownerId();
+
+    return userId ? this.canvas.suggestions({ userId, signal: this.generation.signal }) : [];
+  }
+
+  async dismissCanvasSuggestion(target: CanvasDismissal): Promise<boolean> {
+    const userId = this.ownerId();
+
+    return userId ? this.canvas.dismiss({ userId, signal: this.generation.signal }, target) : false;
+  }
+
+  async summaries(locale?: string): Promise<readonly MainEntry[]> {
+    const userId = this.ownerId();
+
+    return userId ? this.main.summaries({ userId, signal: this.generation.signal, locale }) : [];
+  }
+
+  async downloadArtifact(scope: string, id: string) {
+    const owner = this.ownerId();
+    if (!owner || !/^[a-f0-9]{64}$/.test(scope)) return;
+
+    for (const { definition, manifestInterface, instance, lifetime } of this.components) {
+      if (!instance || lifetime.signal.aborted || definition.enabled === false) continue;
+      if (!manifestInterface.required?.includes("artifacts") && !manifestInterface.optional?.includes("artifacts")) continue;
+      if (storageKey(definition, owner) !== scope) continue;
+
+      const artifact = await new ArtifactStore(this.projectRoot, scope).download(id);
+      if (lifetime.signal.aborted || this.ownerId() !== owner) {
+        await artifact?.file.close();
+
+        return;
+      }
+
+      return artifact;
+    }
+  }
+
+  async startPortals(host?: string): Promise<void> {
+    this.portals ??= new PluginPorts({ ...this.config.server, host: host ?? this.config.server.host });
+    await this.portals.reconcile(this.config.components);
+  }
 
   constructor(
     readonly projectRoot: string,
@@ -85,6 +173,30 @@ export class DynamicRuntime {
   ) {}
 
   async load(): Promise<void> {
+    await this.mount();
+    this.startAgentRuntime();
+  }
+
+  private async mount(): Promise<void> {
+    try {
+      this.generation = new AbortController();
+      validateNamespaces(this.config.components);
+
+      for (const definition of this.config.components) {
+        assertPackageName(definition.package);
+        this.pluginBoundary.register(installedPackageRoot(this.runtimeRoot, definition.package), definition.package);
+      }
+
+      await this.compose();
+      await this.portals?.reconcile(this.config.components);
+    } catch (error) {
+      await this.portals?.close();
+      await this.disposeComponents();
+      throw error;
+    }
+  }
+
+  private async compose(): Promise<void> {
     this.components = [];
     const definitions = await Promise.all(this.config.components.map(async (definition, index) => ({
       definition,
@@ -93,77 +205,82 @@ export class DynamicRuntime {
     })));
     definitions.sort((left, right) => kindPriority(left.kind) - kindPriority(right.kind) || left.index - right.index);
     for (const { definition } of definitions) {
-      this.components.push(await this.loadComponent(definition));
+      const component = await this.loadComponent(definition);
+      this.components.push(component);
+
+      if (component.descriptor.kind === "discovery" && isCapabilityDiscovery(component.instance) && !this.access) {
+        this.access = new CapabilityAccess(component.instance, {
+          ownerId: () => this.ownerId(),
+          gate: () => this.gate(),
+          events: () => this.events(),
+        });
+      }
     }
     const configOrder = new Map(this.config.components.map((definition, index) => [definition.instanceId, index]));
     this.components.sort((left, right) => (configOrder.get(left.definition.instanceId) ?? 0) - (configOrder.get(right.definition.instanceId) ?? 0));
-    await this.registerActionCapabilities();
-    this.startAgentRuntime();
+    await this.registerActionCapabilities(true);
   }
 
   async installPackage(packageName: string, version = "latest"): Promise<RuntimeSnapshot> {
-    if (this.config.components.some((component) => component.package === packageName)) {
-      throw new Error(`${packageName} is already installed`);
-    }
-    await installRuntimePackage(this.runtimeRoot, this.config.registry, packageName, version);
-    const packageRoot = installedPackageRoot(this.runtimeRoot, packageName);
-    const manifest = await loadPackageManifest(packageRoot);
-    const packageJson = await readPackageJson(packageRoot);
-    const missing = manifest.interfaces.map((item) => resolveWebSurface(packageRoot, packageJson, item).webError).find(Boolean);
-    if (missing) {
-      await uninstallRuntimePackage(this.runtimeRoot, packageName);
-      throw new Error(`${packageName} cannot be installed. ${missing}`);
-    }
-    this.addInterfaces(packageName, manifest, new Set());
-    await writeDynamicAppConfig(this.configPath, this.config);
-    await this.reload();
-    return this.snapshot();
+    return this.reconfigure(async (next, packages) => {
+      if (next.components.some((component) => component.package === packageName)) {
+        throw new Error(`${packageName} is already installed`);
+      }
+
+      const manifest = await packages.install(packageName, version);
+      const root = installedPackageRoot(this.runtimeRoot, packageName);
+      const metadata = await readPackageJson(root);
+
+      for (const entry of manifest.interfaces) {
+        const { webError } = resolveWebSurface(root, metadata, entry);
+        if (webError) throw new Error(`${packageName} cannot be installed. ${webError}`);
+      }
+
+      addInterfaces(next, packageName, manifest);
+      if (!next.components.some((component) => component.package === packageName)) {
+        throw new Error("The package has no automatically mounted interfaces");
+      }
+    });
   }
 
   async uninstallPackage(packageName: string): Promise<RuntimeSnapshot> {
-    const removed = this.config.components.filter((component) => component.package === packageName);
-    if (removed.length === 0) throw new Error(`${packageName} is not installed`);
-    await Promise.allSettled(
-      this.components
-        .filter(({ definition }) => definition.package === packageName)
-        .map(({ instance }) => closeInstance(instance)),
-    );
-    this.config.components = this.config.components.filter((component) => component.package !== packageName);
-    await writeDynamicAppConfig(this.configPath, this.config);
-    await uninstallRuntimePackage(this.runtimeRoot, packageName);
-    await this.reload();
-    return this.snapshot();
+    return this.reconfigure((next) => {
+      if (!next.components.some((item) => item.package === packageName)) {
+        throw new Error(`${packageName} is not installed`);
+      }
+
+      next.components = next.components.filter((component) => component.package !== packageName);
+    });
   }
 
   async updatePackage(packageName: string, version = "latest"): Promise<RuntimeSnapshot> {
-    const definitions = this.config.components.filter((component) => component.package === packageName);
-    if (definitions.length === 0) throw new Error(`${packageName} is not installed`);
+    return this.reconfigure(async (next, packages) => {
+      const definitions = next.components.filter((item) => item.package === packageName);
+      if (!definitions.length) throw new Error(`${packageName} is not installed`);
 
-    await installRuntimePackage(this.runtimeRoot, this.config.registry, packageName, version);
-    const packageRoot = installedPackageRoot(this.runtimeRoot, packageName);
-    const manifest = await loadPackageManifest(packageRoot);
-    const availableInterfaces = new Set(manifest.interfaces.map(({ id }) => id));
-    const missingInterfaces = definitions
-      .map(({ interface: interfaceId }) => interfaceId)
-      .filter((interfaceId) => !availableInterfaces.has(interfaceId));
-    if (missingInterfaces.length > 0) {
-      throw new Error(
-        `${packageName}@${manifest.version} no longer provides configured interface(s): ${missingInterfaces.join(", ")}`,
-      );
-    }
+      const manifest = await packages.install(packageName, version);
+      const available = new Set(manifest.interfaces.map(({ id }) => id));
 
-    for (const definition of definitions) definition.version = manifest.version;
-    this.addInterfaces(packageName, manifest, new Set(definitions.map(({ interface: interfaceId }) => interfaceId)));
-    await writeDynamicAppConfig(this.configPath, this.config);
-    await this.reload();
-    return this.snapshot();
+      for (const definition of definitions) {
+        if (!available.has(definition.interface)) {
+          throw new Error(`${packageName}@${manifest.version} no longer provides ${definition.interface}`);
+        }
+
+        definition.version = manifest.version;
+      }
+
+      addInterfaces(next, packageName, manifest);
+    });
   }
 
   snapshot(): RuntimeSnapshot {
     return {
       configPath: this.configPath,
       registry: this.config.registry,
-      components: this.components.map(({ descriptor }) => descriptor),
+      components: this.components.map(({ descriptor }) => ({
+        ...descriptor,
+        webPortError: this.portals?.errors.get(descriptor.instanceId),
+      })),
     };
   }
 
@@ -200,81 +317,98 @@ export class DynamicRuntime {
   async swapKind(kind: InterfaceKind, packageName: string, version = "latest"): Promise<RuntimeSnapshot> {
     if (!INTERFACE_KINDS.includes(kind)) throw new Error(`Unknown interface kind: ${kind}`);
     assertPackageName(packageName);
-    const existing = this.components.filter(({ descriptor }) => descriptor.kind === kind);
-    const samePackage = existing.length > 0 && existing.every(({ definition }) => definition.package === packageName);
-    const sameVersion = version === "latest" || existing.every(({ definition }) => definition.version === version);
-    if (samePackage && sameVersion) return this.snapshot();
-    await installRuntimePackage(this.runtimeRoot, this.config.registry, packageName, version);
-    const manifest = await loadPackageManifest(installedPackageRoot(this.runtimeRoot, packageName));
-    const interfaces = manifest.interfaces.filter((item) => item.kind === kind && item.startup?.when !== "manual");
-    if (interfaces.length === 0) {
-      throw new Error(`${packageName}@${manifest.version} does not provide a ${kind} interface`);
-    }
-    const replacements = planKindReplacement(
-      existing.map(({ descriptor, definition }) => ({
-        kind: descriptor.kind,
-        instanceId: descriptor.instanceId,
-        packageName: descriptor.packageName,
-        version: descriptor.version,
-        interfaceId: descriptor.id,
-        enabled: definition.enabled,
-        config: definition.config,
-      })),
-      interfaces,
-      packageName,
-      manifest.version,
-    );
-    const kindOf = new Map(this.components.map(({ definition, descriptor }) => [definition.instanceId ?? "", descriptor.kind]));
-    const previousPackages = new Set(this.config.components.map((component) => component.package));
-    this.config.components = replaceKindComponents(this.config.components, kindOf, kind, replacements);
-    assignUniqueInstanceIds(this.config.components);
-    await writeDynamicAppConfig(this.configPath, this.config);
-    for (const previous of previousPackages) {
-      if (!this.config.components.some((component) => component.package === previous)) {
-        await uninstallRuntimePackage(this.runtimeRoot, previous).catch((error: unknown) => {
-          console.warn(`[dynamic] Could not remove unused package ${previous}:`, error instanceof Error ? error.message : error);
-        });
+
+    return this.reconfigure(async (next, packages) => {
+      const existing = this.components.filter(({ descriptor }) => descriptor.kind === kind);
+      const samePackage = existing.length && existing.every(({ definition }) => definition.package === packageName);
+      const sameVersion = version === "latest" || existing.every(({ descriptor }) => descriptor.version === version);
+      if (samePackage && sameVersion) return false;
+
+      const manifest = await packages.install(packageName, version);
+      const interfaces = manifest.interfaces.filter((item) => item.kind === kind && item.startup?.when !== "manual");
+      if (!interfaces.length) throw new Error(`${packageName}@${manifest.version} does not provide a ${kind} interface`);
+
+      const replacements = planKindReplacement(
+        existing.map(({ descriptor, definition }) => ({
+          kind: descriptor.kind,
+          instanceId: descriptor.instanceId,
+          packageName: descriptor.packageName,
+          version: descriptor.version,
+          interfaceId: descriptor.id,
+          enabled: definition.enabled,
+          webPort: definition.webPort,
+          assetNamespace: definition.assetNamespace,
+          config: definition.config,
+        })),
+        interfaces,
+        packageName,
+        manifest.version,
+      );
+      const kinds = new Map(this.components.map(({ descriptor }) => [descriptor.instanceId, descriptor.kind]));
+      next.components = replaceKindComponents(next.components, kinds, kind, replacements);
+      assignUniqueInstanceIds(next.components);
+
+      for (const item of next.components) {
+        if (item.package === packageName) item.version = manifest.version;
       }
-    }
-    await this.reload();
-    return this.snapshot();
+    });
   }
 
   async setComponentEnabled(instanceId: string, enabled: boolean): Promise<RuntimeSnapshot> {
-    const component = this.get(instanceId);
-    if (!TOGGLE_KINDS.includes(component.descriptor.kind)) {
-      throw new Error("Only input, output, and action instances can be enabled or disabled");
-    }
-    const definition = this.config.components.find((item) => item.instanceId === instanceId);
-    if (!definition) throw new Error(`Unknown component instance: ${instanceId}`);
-    definition.enabled = enabled;
-    await writeDynamicAppConfig(this.configPath, this.config);
-    await this.reload();
-    return this.snapshot();
+    return this.reconfigure((next) => {
+      const component = this.get(instanceId);
+      if (!TOGGLE_KINDS.includes(component.descriptor.kind)) {
+        throw new Error("Questo tipo di componente non può essere attivato o disattivato singolarmente.");
+      }
+
+      instanceConfig(next, instanceId).enabled = enabled;
+    }, enabled ? instanceId : undefined);
   }
 
   async removeComponent(instanceId: string): Promise<RuntimeSnapshot> {
-    const component = this.get(instanceId);
-    if (component.descriptor.kind !== "action") {
-      throw new Error("Only action instances can be removed from settings");
-    }
-    const packageName = component.definition.package;
-    await closeInstance(component.instance);
-    this.config.components = this.config.components.filter((item) => item.instanceId !== instanceId);
-    await writeDynamicAppConfig(this.configPath, this.config);
-    if (!this.config.components.some((item) => item.package === packageName)) {
-      await uninstallRuntimePackage(this.runtimeRoot, packageName).catch((error: unknown) => {
-        console.warn(`[dynamic] Could not remove unused package ${packageName}:`, error instanceof Error ? error.message : error);
-      });
-    }
-    await this.reload();
-    return this.snapshot();
+    return this.reconfigure((next) => {
+      if (this.get(instanceId).descriptor.kind !== "action") {
+        throw new Error("Only action instances can be removed from settings");
+      }
+
+      next.components = next.components.filter((item) => item.instanceId !== instanceId);
+    });
   }
 
   async updateRegistry(registry: string): Promise<HostSettingsDto> {
-    this.config.registry = new URL(registry).href.replace(/\/$/, "");
-    await writeDynamicAppConfig(this.configPath, this.config);
+    await this.changes.schedule(async () => {
+      const url = requiredUrl(registry, "registry");
+      await writeDynamicAppConfig(this.configPath, { ...this.config, registry: url });
+      this.config.registry = url;
+    });
+
     return this.hostSettings();
+  }
+
+  async setWebPort(instanceId: string, port: number | null): Promise<RuntimeSnapshot> {
+    return this.changes.schedule(async () => {
+      const { descriptor, definition } = this.get(instanceId);
+      if (!descriptor.web && port !== null) throw new Error("Il plugin non espone un pannello web.");
+
+      const next = structuredClone(this.config);
+      configurePort(next, instanceId, port);
+      await this.portals?.reconcile(next.components);
+      try {
+        const error = this.portals?.errors.get(instanceId);
+        if (error) throw new Error(error);
+
+        await writeDynamicAppConfig(this.configPath, next);
+      } catch (error) {
+        await this.portals?.reconcile(this.config.components);
+        throw error;
+      }
+
+      if (port === null) delete definition.webPort;
+      else definition.webPort = port;
+
+      descriptor.webPort = definition.webPort;
+      return this.snapshot();
+    });
   }
 
   async bridgeData(instanceId: string): Promise<unknown> {
@@ -282,6 +416,10 @@ export class DynamicRuntime {
     const root = await this.getMicrofrontendData(component.instance);
     const registered = new Map<string, RegisteredAction>();
     const serialized = serializeBridge(root, "", registered, new WeakSet());
+    if (component.lifetime.signal.aborted || this.get(instanceId) !== component) {
+      throw new Error("The component was restarted while reading its data");
+    }
+
     this.actions.set(instanceId, registered);
     return serialized;
   }
@@ -295,18 +433,59 @@ export class DynamicRuntime {
   }
 
   async updateConfig(instanceId: string, config: Record<string, unknown>): Promise<RuntimeComponentDto> {
-    const component = this.get(instanceId);
-    component.definition.config = config;
-    await writeDynamicAppConfig(this.configPath, this.config);
-    await this.reload();
-    return this.get(instanceId).descriptor;
+    validateComponentConfig(config);
+    const incoming = structuredClone(config);
+    const result = await this.reconfigure((next) => {
+      const { manifestInterface } = this.get(instanceId);
+      const definition = instanceConfig(next, instanceId);
+      definition.config = mergeConfig(manifestInterface, definition.config ?? {}, incoming);
+    }, instanceId);
+
+    return result.components.find((item) => item.instanceId === instanceId)!;
   }
 
   async close(): Promise<void> {
+    await this.changes.drain();
+    await this.portals?.close();
+    await this.disposeComponents();
+  }
+
+  private async disposeComponents(): Promise<void> {
+    try {
+      const stopped = await this.stopAgent();
+      this.generation.abort();
+      this.access = undefined;
+      this.actions.clear();
+      this.hostDatabases.clear();
+
+      const reverse = [...this.components].sort((a, b) => kindPriority(b.descriptor.kind) - kindPriority(a.descriptor.kind));
+      const closed = new Set<unknown>();
+      for (const component of reverse) {
+        if (!component.instance || closed.has(component.instance)) continue;
+        closed.add(component.instance);
+        await closeInstance(component.instance, stopped.has(component.instance)).catch(() => {
+          console.warn("[dynamic] Failed to close " + component.descriptor.instanceId);
+        });
+        component.lifetime.abort();
+      }
+
+      this.components = [];
+    } finally {
+      this.pluginBoundary.close();
+    }
+  }
+
+  private async stopAgent(): Promise<Set<unknown>> {
+    const stopped = new Set(this.agentRuntime
+      ? this.components.filter(({ descriptor, instance }) => descriptor.kind === "input" && isInputInterface(instance))
+        .map(({ instance }) => instance)
+      : []);
+
     await this.agentRuntime?.stop().catch((error: unknown) => console.warn("[dynamic] Could not stop message runtime:", error));
     this.agentRuntime = undefined;
     this.webChat = undefined;
-    await Promise.allSettled([...new Set(this.components.map(({ instance }) => instance).filter(Boolean))].map(closeInstance));
+
+    return stopped;
   }
 
   /**
@@ -314,18 +493,25 @@ export class DynamicRuntime {
    * Core parts are handed to other components when those are built, so restarting one reloads everything.
    */
   async restartComponents(instanceIds: readonly string[]): Promise<RuntimeSnapshot> {
+    if (instanceIds.some((id) => CORE_KINDS.includes(this.get(id).descriptor.kind))) return this.reload();
+
+    return this.changes.schedule(() => this.restartSelected(instanceIds));
+  }
+
+  private async restartSelected(instanceIds: readonly string[]): Promise<RuntimeSnapshot> {
     const targets = instanceIds.map((instanceId) => this.get(instanceId));
-    if (targets.some(({ descriptor }) => !TOGGLE_KINDS.includes(descriptor.kind))) return this.reload();
     // Interfaces of one package can share an object (cronjob's input is also its tool): they restart together.
     const group = this.components.filter((item) => targets.some((target) => item === target || (target.instance && item.instance === target.instance)));
-    await this.agentRuntime?.stop().catch((error: unknown) => console.warn("[dynamic] Could not stop message runtime:", error));
-    this.agentRuntime = undefined;
-    this.webChat = undefined;
-    await Promise.allSettled([...new Set(group.map(({ instance }) => instance).filter(Boolean))].map(closeInstance));
+    const stopped = await this.stopAgent();
+    const instances = new Set(group.map(({ instance }) => instance).filter(Boolean));
+
+    await Promise.allSettled([...instances].map((instance) => closeInstance(instance, stopped.has(instance))));
     for (const item of group) {
+      item.lifetime.abort();
       item.instance = undefined;
       this.actions.delete(item.descriptor.instanceId);
     }
+    group.sort((a, b) => kindPriority(a.descriptor.kind) - kindPriority(b.descriptor.kind));
     for (const item of group) this.components[this.components.indexOf(item)] = await this.loadComponent(item.definition);
     await this.registerActionCapabilities();
     this.startAgentRuntime();
@@ -335,39 +521,93 @@ export class DynamicRuntime {
 
   /** A database view for the host's own tables, such as chat history; the same view until the database component changes. */
   hostDatabase(namespace: string): Database | undefined {
-    const provider = this.components.find(({ descriptor, instance }) => descriptor.kind === "database" && instance)?.instance as Partial<DatabaseProvider> & Partial<Database> | undefined;
-    if (!provider) return undefined;
+    const provider = this.provider<DatabaseProvider>("database");
+    if (typeof provider?.scope !== "function") return;
     const cached = this.hostDatabases.get(namespace);
     if (cached?.provider === provider) return cached.view;
-    const view = typeof provider.scope === "function" ? provider.scope(namespace) : provider as Database;
+    const view = provider.scope(namespace);
     this.hostDatabases.set(namespace, { provider, view });
     return view;
   }
 
   async reload(): Promise<RuntimeSnapshot> {
-    await this.close();
-    this.actions.clear();
+    return this.changes.schedule(() => this.rebuild(this.config));
+  }
+
+  private async rebuild(config: DynamicAppConfig): Promise<RuntimeSnapshot> {
+    await this.disposeComponents();
+    this.config = config;
     await this.load();
     return this.snapshot();
   }
 
-  private addInterfaces(packageName: string, manifest: DynamicPackageManifest, skip: ReadonlySet<string>): void {
-    const existingIds = new Set(this.config.components.map(({ instanceId }) => instanceId));
-    for (const manifestInterface of manifest.interfaces) {
-      if (skip.has(manifestInterface.id) || manifestInterface.startup?.when === "manual") continue;
-      const baseId = `${manifestInterface.kind}:${manifest.id}`;
-      let instanceId = baseId;
-      let suffix = 2;
-      while (existingIds.has(instanceId)) instanceId = `${baseId}:${suffix++}`;
-      existingIds.add(instanceId);
-      this.config.components.push({
-        package: packageName,
-        version: manifest.version,
-        interface: manifestInterface.id,
-        instanceId,
-        config: manifestDefaults(manifestInterface),
-      });
-    }
+  private reconfigure(
+    prepare: (next: DynamicAppConfig, packages: RuntimePackages) => void | Promise<void | false>,
+    expected?: string,
+  ): Promise<RuntimeSnapshot> {
+    return this.changes.schedule(async () => {
+      const previous = this.config;
+      const next = structuredClone(previous);
+      const packages = new RuntimePackages(this.runtimeRoot, previous.registry, this.components.map((item) => item.descriptor));
+      const running = new Set(this.components
+        .filter((item) => item.instance && !item.descriptor.runtimeError)
+        .map((item) => item.descriptor.instanceId));
+      let rebuilding = false;
+      let saved = false;
+
+      try {
+        if (await prepare(next, packages) === false) return this.snapshot();
+
+        validateNamespaces(next.components);
+        for (const kind of MODEL_KINDS) {
+          if (next.active?.[kind] && !next.components.some((item) => item.instanceId === next.active?.[kind])) {
+            delete next.active[kind];
+          }
+        }
+
+        // A rejected edit must never start pollers, deliver a notification or consume a queued mission.
+        rebuilding = true;
+        await this.disposeComponents();
+        this.config = next;
+        await this.mount();
+
+        if (expected) running.add(expected);
+        for (const { descriptor, instance } of this.components) {
+          if (!descriptor.enabled || !running.has(descriptor.instanceId)) continue;
+
+          if (!instance || descriptor.runtimeError) {
+            throw new Error(descriptor.instanceId + " · " + (descriptor.runtimeError ?? "The component could not start"));
+          }
+        }
+
+        await writeDynamicAppConfig(this.configPath, next);
+        saved = true;
+        this.startAgentRuntime();
+        await packages.retireUnused(next);
+
+        return this.snapshot();
+      } catch (error) {
+        // Attempt each recovery independently, including when a registry is temporarily offline.
+        const failures: unknown[] = [];
+        const recover = async (operation: () => Promise<unknown>) => {
+          try {
+            await operation();
+          } catch (failure) {
+            failures.push(failure);
+          }
+        };
+
+        if (saved) await recover(() => writeDynamicAppConfig(this.configPath, previous));
+        await recover(() => packages.restore());
+        if (rebuilding) await recover(() => this.rebuild(previous));
+
+        if (failures.length) {
+          throw new AggregateError([error, ...failures], "The runtime change and its rollback both failed");
+        }
+
+        throw error;
+      }
+    });
   }
 
   private get(instanceId: string): LoadedComponent {
@@ -393,24 +633,36 @@ export class DynamicRuntime {
     if (!manifestInterface) {
       throw new Error(`${definition.package}@${manifest.version} does not provide interface ${definition.interface}`);
     }
+    const role = transportRole(manifestInterface, manifest.interfaces);
+    let lifetime = new AbortController();
     let instance: unknown;
     let runtimeError: string | undefined;
     const enabled = definition.enabled !== false;
     if (enabled) {
       try {
-        const shared = this.components.find((component) =>
-          component.definition.package === definition.package &&
-          component.manifestInterface.className === manifestInterface.className &&
-          component.instance,
-        );
+        validateComponentConfig(definition.config ?? {});
+        const shared = role.paired ? this.pairedInput(manifestInterface, definition) : undefined;
         if (shared) {
+          lifetime = shared.lifetime;
           instance = shared.instance;
         } else {
-          const runtimeEntry = resolvePackageEntry(packageRoot, packageJson, manifestInterface.entry);
-          const module = await import(versionedModuleUrl(runtimeEntry, manifest.version)) as RuntimeModule;
-          instance = instantiate(module, manifestInterface, this.componentOptions(manifestInterface, definition));
+          const entry = resolvePackageEntry(packageRoot, packageJson, manifestInterface.entry);
+          const module = await import(versionedModuleUrl(entry, manifest.version)) as RuntimeModule;
+          const options = this.optionsFor(manifestInterface, definition, lifetime.signal);
+          instance = instantiate(module, manifestInterface, options);
+          if (!instance) throw new Error("Missing runtime implementation");
         }
+
+        if (role.capability && isCapability(instance)) await instance.initialize?.();
+        if (manifestInterface.kind === "output" && isOutputInterface(instance)) await instance.open?.();
       } catch (error) {
+        if (error instanceof PluginBoundaryError) throw error;
+
+        if (!this.components.some((component) => component.lifetime === lifetime)) {
+          await closeInstance(instance).catch(() => undefined);
+          lifetime.abort();
+        }
+        instance = undefined;
         runtimeError = error instanceof Error ? error.message : String(error);
         console.warn(`[dynamic] ${definition.instanceId} is not active: ${runtimeError}`);
       }
@@ -422,6 +674,8 @@ export class DynamicRuntime {
     return {
       definition,
       manifestInterface,
+      role,
+      lifetime,
       instance,
       descriptor: {
         instanceId,
@@ -431,10 +685,12 @@ export class DynamicRuntime {
         packageName: definition.package,
         version: manifest.version,
         description: manifestInterface.description,
-        config: definition.config ?? {},
-        configFields: manifestInterface.config,
+        ...publicConfig(manifestInterface, definition.config ?? {}),
         web,
         hasDataBridge: hasMicrofrontendData(instance),
+        chatComponents: web && role.capability ? chatComponents(instance) : undefined,
+        webPort: definition.webPort,
+        contributesToMain: contributesToMain(instance),
         channel: typeof (instance as { channel?: unknown } | undefined)?.channel === "string" ? (instance as { channel: string }).channel : undefined,
         enabled,
         runtimeError,
@@ -453,59 +709,106 @@ export class DynamicRuntime {
     return {};
   }
 
-  private componentOptions(manifestInterface: DynamicManifestInterface, definition: DynamicComponentConfig): Record<string, unknown> {
-    const configured = definition.config ?? {};
-    const environment = this.environmentInstance();
-    const options: Record<string, unknown> = {
-      cwd: this.projectRoot,
-      workingDirectory: this.projectRoot,
-      ...(environment ? { env: environment } : {}),
+  private pairedInput(manifest: DynamicManifestInterface, definition: DynamicComponentConfig): LoadedComponent {
+
+    const inputs = this.components.filter((component) =>
+      component.descriptor.kind === "input" &&
+      component.definition.package === definition.package &&
+      sameImplementation(manifest, component.manifestInterface) &&
+      component.instance,
+    );
+
+    if (!inputs.length) {
+      throw new Error("A paired " + manifest.kind + " requires an active input of the same transport");
+    }
+    if (inputs.length > 1 || definition.config?.inputInstance !== undefined) {
+      const match = inputs.find((component) => component.definition.instanceId === definition.config?.inputInstance);
+      if (!match) throw new Error("Specify inputInstance when more than one transport is available");
+
+      return match;
+    }
+
+    return inputs[0]!;
+  }
+
+  private provider<T>(kind: InterfaceKind): T | undefined {
+    return this.components.find((component) => component.descriptor.kind === kind && component.instance)?.instance as T | undefined;
+  }
+
+  private gate(): ApprovalGate | null | undefined {
+    const gates = this.components.filter((component) => component.descriptor.kind === "approvals");
+    if (!gates.length) return undefined;
+    if (gates.length !== 1) return null;
+
+    const gate = gates[0]?.instance as ApprovalGate | undefined;
+
+    return typeof gate?.authorize === "function" ? gate : null;
+  }
+
+  private events(): EventBus | undefined {
+    return this.provider<EventBusProvider>("events")?.scope("host");
+  }
+
+  private environments(): Environment[] {
+    return this.components.flatMap(({ descriptor, instance }) =>
+      descriptor.kind === "env" && isEnvironment(instance) ? [instance] : [],
+    );
+  }
+
+  private environmentInstance(): Environment | undefined {
+    const composite = this.components.find(({ descriptor, manifestInterface, instance }) =>
+      descriptor.kind === "env" && manifestInterface.required?.includes("env") && isEnvironment(instance),
+    );
+
+    return composite?.instance as Environment | undefined ?? this.environments()[0];
+  }
+
+  private ownerId(): string | undefined {
+    const source = this.environmentInstance();
+    const id = source ? source.get("AGENT_OS_USER_ID") : process.env.AGENT_OS_USER_ID;
+
+    return id?.trim() || undefined;
+  }
+
+  private optionsFor(
+    manifest: DynamicManifestInterface,
+    definition: DynamicComponentConfig,
+    signal: AbortSignal,
+  ): Record<string, unknown> {
+    const instanceId = definition.instanceId!;
+    const select = (kind: ModelKind) => {
+      const id = definition.config?.[kind + "Instance"];
+      if (!id) return this.systemComponent(kind)?.instance;
+
+      const model = this.get(String(id));
+      if (model.descriptor.kind !== kind || !model.instance) throw new Error("Model unavailable: " + id);
+
+      return model.instance;
     };
-    if (manifestInterface.className === "CompositeEnvironment") {
-      options.providers = this.components.filter(({ descriptor, instance }) => descriptor.kind === "env" && isEnvironment(instance)).map(({ instance }) => instance);
-    }
-    // Plugins list system1/system2/discovery in `required` or `optional` to receive them.
-    const uses = [...(manifestInterface.required ?? []), ...(manifestInterface.optional ?? [])];
-    if (manifestInterface.kind === "orchestrator" || manifestInterface.kind === "agent" || uses.includes("discovery")) {
-      const model = this.system("system2", definition.config?.system2Instance);
-      const capabilityDiscovery = this.components.find(({ descriptor, instance }) => descriptor.kind === "discovery" && isCapabilityDiscovery(instance))?.instance;
-      if (model) options.model = model;
-      if (capabilityDiscovery) options.capabilityDiscovery = capabilityDiscovery;
-    }
-    for (const kind of ["system1", "system2"] as const) {
-      const system = uses.includes(kind) ? this.system(kind, definition.config?.[`${kind}Instance`]) : undefined;
-      if (system) options[kind] = system;
-    }
-    const memory = this.components.find(({ descriptor, instance }) =>
-      descriptor.kind === "memory" && isMemory(instance),
-    )?.instance;
-    if (memory) options.memory = memory;
-    const database = this.components.find(({ descriptor, instance }) => descriptor.kind === "database" && instance)?.instance;
-    if (database) {
-      const provider = database as { scope?: (namespace: string) => unknown };
-      options.database = typeof provider.scope === "function"
-        ? provider.scope((definition.instanceId ?? manifestInterface.id).replaceAll(":", "-"))
-        : database;
-    }
-    for (const entry of manifestInterface.config ?? []) {
-      if (typeof entry.key !== "string") continue;
-      let value = configured[entry.key];
-      if ((value === undefined || value === "") && typeof entry.env === "string") value = environment?.get(entry.env) ?? process.env[entry.env];
-      if ((value === undefined || value === "") && Object.hasOwn(entry, "default")) value = entry.default;
-      if ((value === undefined || value === "") && entry.required === true) throw new Error(`Missing required config "${entry.key}"${typeof entry.env === "string" ? ` (${entry.env})` : ""}`);
-      if (value !== undefined && value !== "") options[entry.key] = coerceConfigValue(value, entry.type);
-    }
-    for (const [key, value] of Object.entries(configured)) if (value !== undefined) options[key] = value;
-    return options;
-  }
+    const economy = definition.config?.economyModelInstance;
+    const economyModel = economy ? this.components.find(({ descriptor }) =>
+      descriptor.kind === "system2" && descriptor.instanceId === economy,
+    )?.instance : undefined;
 
-  private environmentInstance(): { get(key: string): string | undefined } | undefined {
-    const environments = this.components.filter(({ descriptor, instance }) => descriptor.kind === "env" && isEnvironment(instance));
-    return (environments.find(({ manifestInterface }) => manifestInterface.className === "CompositeEnvironment") ?? environments[0])?.instance as { get(key: string): string | undefined } | undefined;
-  }
-
-  private system(kind: ModelKind, instanceId?: unknown): unknown {
-    return this.systemComponent(kind, instanceId)?.instance;
+    return componentOptions(manifest, definition, {
+      projectRoot: this.projectRoot,
+      ownerId: this.ownerId(),
+      env: this.environmentInstance(),
+      providers: this.environments(),
+      database: this.provider<DatabaseProvider>("database"),
+      memory: this.provider<Memory>("memory"),
+      events: this.provider<EventBusProvider>("events"),
+      main: this.main.forComponent(instanceId, signal),
+      discovery: this.access?.forComponent({
+        kind: manifest.kind,
+        instanceId,
+        channel: () => this.get(instanceId).descriptor.channel,
+        signal,
+      }),
+      system1: select("system1") as System1 | undefined,
+      system2: select("system2") as System2 | undefined,
+      economyModel: economyModel as System2 | undefined,
+    }, signal);
   }
 
   /** A component's own pick first, then the host's active model, then the routing one, then the first. */
@@ -527,72 +830,91 @@ export class DynamicRuntime {
   async setActiveModel(kind: ModelKind, instanceId: string): Promise<RuntimeSnapshot> {
     if (!MODEL_KINDS.includes(kind)) throw new Error(`Only ${MODEL_KINDS.join(" and ")} have an active model`);
     if (this.get(instanceId).descriptor.kind !== kind) throw new Error(`${instanceId} is not a ${kind} component`);
-    this.config.active = { ...this.config.active, [kind]: instanceId };
-    await writeDynamicAppConfig(this.configPath, this.config);
-    return this.reload();
+    return this.reconfigure((next) => {
+      const model = this.get(instanceId);
+      if (!model.instance) throw new Error("Model unavailable: " + instanceId);
+
+      next.active = { ...next.active, [kind]: instanceId };
+    }, instanceId);
   }
 
-  private async registerActionCapabilities(): Promise<void> {
-    const discovery = this.components.find(({ descriptor, instance }) => descriptor.kind === "discovery" && isCapabilityDiscovery(instance))?.instance as { register(capability: unknown): Promise<void> } | undefined;
-    if (!discovery) return;
-    await discovery.register(new CapabilityDocsCapability(() => this.capabilityDocsEntries()));
-    await discovery.register(new PlanCapability((step) => this.webChat?.step(step)));
-    await discovery.register(new ConversationsCapability(() => this.components.find(({ descriptor, instance }) => descriptor.kind === "memory" && isMemory(instance))?.instance as Memory | undefined));
-    await discovery.register(new SubagentsCapability({
-      agentLoop: () => this.components.find(({ descriptor, instance }) => descriptor.kind === "agent" && isAgentLoop(instance))?.instance as AgentLoop | undefined,
-      discovery: () => discovery as unknown as CapabilityDiscovery,
-      step: (step) => this.webChat?.step(step),
-      event: (event, parentId) => this.webChat?.onEvent(event, parentId),
-    }));
-    for (const { descriptor, instance } of this.components) {
-      // A package may expose a capability from another live interface. Cronjob,
-      // for example, must use the same object for its input listener and its
-      // management tool so newly-created schedules become active immediately.
-      if (descriptor.enabled !== false && isCapability(instance)) await discovery.register(instance);
+  private async registerActionCapabilities(includeHost = false): Promise<void> {
+    const access = this.access;
+    if (!access) return;
+
+    if (includeHost) {
+      const { signal } = this.generation;
+      const discovery = access.forComponent({ kind: "agent", instanceId: "host", signal });
+
+      await access.register(new CapabilityDocsCapability(() => this.capabilityDocsEntries()), signal, "host");
+      await access.register(new PlanCapability((step) => this.webChat?.step(step)), signal, "host");
+      await access.register(new ConversationsCapability(() => this.provider<Memory>("memory")), signal, "host");
+      await access.register(new SubagentsCapability({
+        agentLoop: () => this.provider<AgentLoop>("agent"),
+        discovery: () => discovery,
+        step: (step) => this.webChat?.step(step),
+        event: (event, parentId) => this.webChat?.onEvent(event, parentId),
+      }), signal, "host");
+    }
+
+    for (const component of this.components) {
+      const { descriptor, instance, lifetime, role } = component;
+      if (!role.capability || !descriptor.enabled || !isCapability(instance)) continue;
+
+      try {
+        await access.register(instance, lifetime.signal, role.capability);
+      } catch (error) {
+        descriptor.runtimeError = error instanceof Error ? error.message : "Capability unavailable";
+      }
     }
   }
 
   /** Runs one chat turn and names the components whose capabilities the agent used, so the UI can show them. */
   async chat(text: string, sessionId: string, onDelta?: (delta: string) => void, onStep?: (step: ChatStep) => void, input?: Parameters<WebChat["ask"]>[4]): Promise<{ text: string; components: string[] }> {
     if (!this.webChat) throw new Error("Message runtime is not running: it needs memory, orchestrator and agent components");
-    this.webChat.setComponents(await this.openUIComponents());
+    this.webChat.setComponents(this.openUIComponents());
     const { text: reply, capabilityIds } = await this.webChat.ask(text, sessionId, onDelta, onStep, input);
     const components = this.components
-      .filter(({ descriptor, instance }) => descriptor.web && isCapability(instance) && capabilityIds.includes((instance as { manifest: { id: string } }).manifest.id))
+      .filter(({ descriptor, instance, role }) => role.capability && descriptor.web && isCapability(instance) && capabilityIds.includes((instance as { manifest: { id: string } }).manifest.id))
       .map(({ descriptor }) => descriptor.instanceId);
     return { text: reply, components: [...new Set(components)] };
   }
 
   /** Each capability declares its chat components in `uiComponents()`; its web module exports the matching renderers. */
-  private async openUIComponents(): Promise<OpenUIComponentSpec[]> {
-    const specs: OpenUIComponentSpec[] = [];
-    for (const { descriptor, instance } of this.components) {
-      if (!descriptor.web || descriptor.enabled === false) continue;
-      const declared = (instance as { uiComponents?: () => readonly OpenUIComponentSpec[] } | undefined)?.uiComponents;
-      if (typeof declared === "function") {
-        specs.push(...declared.call(instance));
-        continue;
-      }
-      // Packages published before uiComponents() put the specs in their bridge data.
-      if (!descriptor.hasDataBridge) continue;
-      const data = await this.bridgeData(descriptor.instanceId).catch(() => undefined) as { openui?: unknown } | undefined;
-      if (Array.isArray(data?.openui)) specs.push(...data.openui as OpenUIComponentSpec[]);
-    }
+  private openUIComponents(): OpenUIComponentSpec[] {
+    const specs = this.components.flatMap(({ descriptor }) => descriptor.chatComponents ?? []);
     // Two instances of one package publish the same components; the model needs each name once.
     return specs.filter((spec, index) => specs.findIndex((other) => other.name === spec.name) === index);
   }
 
   private capabilityDocsEntries(): CapabilityDocsEntry[] {
     const environment = this.environmentInstance();
-    return this.components.flatMap(({ definition, descriptor, manifestInterface, instance }) => {
-      if (descriptor.enabled === false || !isCapability(instance)) return [];
-      const configured = definition.config ?? {};
+    return this.components.flatMap(({ definition, descriptor, manifestInterface, instance, role }) => {
+      if (!role.capability || descriptor.enabled === false || !isCapability(instance)) return [];
+      const effective: Record<string, unknown> = {};
+      for (const field of manifestInterface.config ?? []) {
+        if (typeof field.key !== "string") continue;
+
+        const env = typeof field.env === "string"
+          ? (environment ? environment.get(field.env) : process.env[field.env])
+          : undefined;
+        const value = definition.config?.[field.key];
+        effective[field.key] = value === undefined || value === "" ? env ?? field.default : value;
+      }
+
+      const { configFields, config } = publicConfig(manifestInterface, effective);
+      const secret = new Set(configFields?.filter((field) => field.type === "secret").map((field) => field.key));
+
       return [{
         capability: instance as CapabilityDocsEntry["capability"],
         packageName: descriptor.packageName,
-        configFields: manifestInterface.config ?? [],
-        configValue: (key: string, env?: string) => configured[key] ?? (env ? environment?.get(env) ?? process.env[env] : undefined)
-          ?? manifestInterface.config?.find((field) => field.key === key)?.default,
+        configFields: configFields ?? [],
+        configValue(key: string) {
+          if (!secret.has(key)) return config[key];
+
+          const value = effective[key];
+          return value == null || value === "" ? undefined : "set";
+        },
       }];
     });
   }
@@ -605,13 +927,18 @@ export class DynamicRuntime {
     const agentLoop = this.components.find(({ descriptor, instance }) => descriptor.kind === "agent" && isAgentLoop(instance))?.instance as AgentLoop | undefined;
     for (const warning of ignoredSingletons(this.components.filter(({ instance }) => instance).map(({ descriptor }) => descriptor))) console.warn(`[dynamic] ${warning}`);
     if (!memory || !orchestrator || !agentLoop) return;
-    const webChat = new WebChat(this.environmentInstance()?.get("AGENT_OS_USER_ID"));
+    const webChat = new WebChat(this.ownerId());
     inputs.push(webChat);
     outputs.push(webChat);
     this.webChat = webChat;
     this.agentRuntime = new AgentRuntime({
       inputs,
-      outputs,
+      outputs: outputs.filter((output) => !output.companion),
+      ownerId: this.ownerId(),
+      events: this.events(),
+      contextProviders: this.components.flatMap(({ descriptor, instance }) =>
+        descriptor.kind === "context" && isContextProvider(instance) ? [instance] : [],
+      ),
       memory,
       orchestrator,
       agentLoop,
@@ -647,18 +974,62 @@ function assignUniqueInstanceIds(components: DynamicComponentConfig[]): void {
 }
 
 function kindPriority(kind: DynamicManifestInterface["kind"]): number {
-  return { env: 0, database: 1, memory: 2, system1: 3, system2: 3, discovery: 4, input: 5, output: 5, action: 5, agent: 6, orchestrator: 7 }[kind];
+  return {
+    env: 0,
+    database: 1,
+    events: 2,
+    memory: 3,
+    system1: 4,
+    system2: 4,
+    approvals: 5,
+    discovery: 6,
+    context: 7,
+    input: 8,
+    output: 9,
+    action: 10,
+    agent: 11,
+    orchestrator: 12,
+  }[kind];
 }
 
-function isEnvironment(value: unknown): value is { get(key: string): string | undefined } {
+function validateNamespaces(components: readonly DynamicComponentConfig[]): void {
+  const namespaces = new Set(["plaios_chat", "host"]);
+  const collections = new Set<string>();
+
+  for (const definition of components) {
+    const id = definition.instanceId;
+    if (!id) throw new Error("Every component needs an instance id");
+
+    // SQLite folds case and punctuation. Its double underscore separates a namespace from a table.
+    const normalized = id.trim().replace(/[^A-Za-z0-9_]+/g, "_").toLowerCase();
+    if (namespaces.has(normalized) || normalized.includes("__") || !/^[a-z_]/.test(normalized)) {
+      throw new Error("Unsafe or duplicate component namespace: " + id);
+    }
+
+    namespaces.add(normalized);
+
+    if (definition.assetNamespace !== undefined) {
+      const key = validateAssetNamespace(definition.assetNamespace);
+      if (collections.has(key)) throw new Error("Duplicate asset namespace: " + key);
+
+      collections.add(key);
+    }
+  }
+}
+
+function isContextProvider(value: unknown): value is ContextProvider {
+  return typeof (value as ContextProvider | undefined)?.contextFor === "function";
+}
+
+function isEnvironment(value: unknown): value is Environment {
   return Boolean(value && typeof value === "object" && typeof (value as { get?: unknown }).get === "function");
 }
 
-function isCapabilityDiscovery(value: unknown): value is { register(capability: unknown): Promise<void>; discover(query?: unknown): Promise<unknown> } {
+function isCapabilityDiscovery(value: unknown): value is CapabilityDiscovery {
   return Boolean(value && typeof value === "object" && typeof (value as { register?: unknown }).register === "function" && typeof (value as { discover?: unknown }).discover === "function");
 }
 
-function isCapability(value: unknown): boolean {
+function isCapability(value: unknown): value is Capability {
   return Boolean(value && typeof value === "object" && (value as { manifest?: unknown }).manifest && typeof (value as { execute?: unknown }).execute === "function");
 }
 
@@ -682,14 +1053,6 @@ function isAgentLoop(value: unknown): value is AgentLoop {
   return Boolean(value && typeof value === "object" && typeof (value as { run?: unknown }).run === "function");
 }
 
-function coerceConfigValue(value: unknown, type: unknown): unknown {
-  if (type === "number") { const number = typeof value === "number" ? value : Number(value); if (!Number.isFinite(number)) throw new Error(`Invalid number config value: ${String(value)}`); return number; }
-  if (type !== "boolean" || typeof value === "boolean") return value;
-  if (value === "true" || value === "1") return true;
-  if (value === "false" || value === "0") return false;
-  throw new Error(`Invalid boolean config value: ${String(value)}`);
-}
-
 async function readPackageJson(packageRoot: string): Promise<InstalledPackageJson> {
   return JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8")) as InstalledPackageJson;
 }
@@ -701,10 +1064,18 @@ function resolveWebSurface(packageRoot: string, packageJson: InstalledPackageJso
   try {
     moduleUrl = viteFileUrl(resolvePackageEntry(packageRoot, packageJson, surface.entry));
   } catch (error) {
+    if (error instanceof PluginBoundaryError) throw error;
     const hint = surface.conventional ? ` (no \`web:\` in agent-os.package.yaml, so ${surface.entry} was expected)` : "";
     return { webError: `Missing microfrontend: ${error instanceof Error ? error.message : String(error)}${hint}` };
   }
-  return { web: { moduleUrl, exportName: surface.export, styleUrl: optionalStyleUrl(packageRoot, packageJson, surface) } };
+  return {
+    web: {
+      moduleUrl,
+      exportName: surface.export,
+      styleUrl: optionalStyleUrl(packageRoot, packageJson, surface),
+      canvas: surface.canvas,
+    },
+  };
 }
 
 /** Styles are optional: the conventional `./web/styles.css` may simply not exist. */
@@ -713,6 +1084,7 @@ function optionalStyleUrl(packageRoot: string, packageJson: InstalledPackageJson
   try {
     return viteFileUrl(resolvePackageEntry(packageRoot, packageJson, surface.styles));
   } catch (error) {
+    if (error instanceof PluginBoundaryError) throw error;
     if (!surface.conventional) console.warn(`[dynamic] ${surface.styles} not found: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   }
@@ -729,11 +1101,7 @@ function resolvePackageEntry(
   if (!target || !target.startsWith("./")) {
     throw new Error(`Package export ${key} is not defined in ${join(packageRoot, "package.json")}`);
   }
-  const resolved = resolve(packageRoot, target);
-  if (resolved !== packageRoot && !resolved.startsWith(`${packageRoot}${sep}`)) {
-    throw new Error(`Package export ${key} resolves outside its package`);
-  }
-  return resolved;
+  return resolvePluginEntry(packageRoot, target);
 }
 
 export function versionedModuleUrl(entry: string, version: string): string {
@@ -842,9 +1210,13 @@ function viteFileUrl(path: string): string {
   return `/@fs/${path}`;
 }
 
-async function closeInstance(instance: unknown): Promise<void> {
+async function closeInstance(instance: unknown, stopped = false): Promise<void> {
   if (!instance || typeof instance !== "object") return;
-  const close = (instance as { close?: () => unknown; stop?: () => unknown }).close ??
-    (instance as { stop?: () => unknown }).stop;
-  if (typeof close === "function") await close.call(instance);
+
+  const adapter = instance as { close?: () => unknown; stop?: () => unknown };
+  if (typeof adapter.close === "function" && (!stopped || adapter.close !== adapter.stop)) {
+    await adapter.close();
+  } else if (!stopped && typeof adapter.stop === "function") {
+    await adapter.stop();
+  }
 }

@@ -2,16 +2,15 @@ import type { InterfaceKind } from "../../shared/types.js";
 
 export interface StageSpec { title: string; hint: string; kinds: InterfaceKind[] }
 
-/** The agent as a stack you assemble: what comes in, who decides, who thinks, what it can do, what it remembers, where it answers. */
 export const STAGES: StageSpec[] = [
-  { title: "Listens on", hint: "Where messages come from", kinds: ["input"] },
-  { title: "Decides with", hint: "Routes each message and picks tools", kinds: ["orchestrator", "system1"] },
-  { title: "Thinks with", hint: "The model that writes answers", kinds: ["system2", "agent"] },
-  { title: "Can do", hint: "Tools the agent may call", kinds: ["action"] },
-  { title: "Remembers in", hint: "Memory, storage and the tool catalog", kinds: ["memory", "database", "discovery"] },
-  { title: "Answers on", hint: "Where replies are delivered", kinds: ["output"] },
-  { title: "Runs with", hint: "Environment and secrets", kinds: ["env"] },
+  { title: "Ingressi", hint: "Dove arrivano i messaggi e le richieste automatiche", kinds: ["input"] },
+  { title: "Instradamento", hint: "Come l’agente interpreta le richieste e sceglie gli strumenti", kinds: ["orchestrator", "system1"] },
+  { title: "Elaborazione", hint: "Come l’agente usa il modello per preparare le risposte", kinds: ["system2", "agent"] },
+  { title: "Strumenti", hint: "Le operazioni che l’agente può eseguire", kinds: ["action"] },
+  { title: "Dati e memoria", hint: "Memoria, database e catalogo degli strumenti", kinds: ["memory", "database", "discovery"] },
+  { title: "Uscite", hint: "Dove ricevi le risposte", kinds: ["output"] },
+  { title: "Coordinamento", hint: "Eventi, contesto e approvazioni", kinds: ["events", "context", "approvals"] },
+  { title: "Ambiente", hint: "Variabili di configurazione e credenziali", kinds: ["env"] },
 ];
 
-/** Dashed tile shared by the "add" link and the "replace" picker. */
-export const TILE = "grid min-w-28 place-items-center rounded-2xl border border-dashed px-4 py-3 text-sm text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground disabled:opacity-50";
+export const TILE = "grid min-h-11 min-w-0 max-w-full place-items-center rounded-2xl border border-dashed px-4 py-3 text-sm text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground disabled:opacity-50";

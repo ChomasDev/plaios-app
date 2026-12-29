@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { DynamicRuntime } from "../src/runtime.js";
 
-interface Loaded { definition: { instanceId: string }; descriptor: { instanceId: string; kind: string }; instance?: unknown }
+interface Loaded { lifetime: AbortController; definition: { instanceId: string }; descriptor: { instanceId: string; kind: string }; instance?: unknown }
 
 function setup() {
   const runtime = new DynamicRuntime(".", ".", "agent-os.yaml", { schemaVersion: 1, registry: "", server: { host: "", port: 0 }, components: [] } as never);
@@ -11,7 +11,7 @@ function setup() {
   const loaded: string[] = [];
   const object = (name: string) => ({ name, close: async () => { closed.push(name); } });
   const cron = object("cron");
-  const entry = (instanceId: string, kind: string, instance: unknown): Loaded => ({ definition: { instanceId }, descriptor: { instanceId, kind }, instance });
+  const entry = (instanceId: string, kind: string, instance: unknown): Loaded => ({ lifetime: new AbortController(), definition: { instanceId }, descriptor: { instanceId, kind }, instance });
   const internals = runtime as unknown as {
     components: Loaded[];
     loadComponent(definition: { instanceId: string }): Promise<Loaded>;

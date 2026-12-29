@@ -40,12 +40,12 @@ function AnswerBody({ turn, components, onAsk }: AnswerProps) {
 function AnswerSurfaces({ ids, components }: { ids: string[]; components: RuntimeComponentDto[] }) {
   return ids.map((instanceId) => {
     const component = components.find((item) => item.instanceId === instanceId);
-    if (!component) return null;
+    if (!component?.enabled || component.web?.canvas !== "chat") return null;
     return <Surface key={instanceId} component={component} variant="chat" />;
   });
 }
 
 /** OpenUI Lang is a list of `name = Expression` lines; anything else is prose. */
-function isOpenUI(text: string): boolean {
+export function isOpenUI(text: string): boolean {
   return /^\s*(```[a-z-]*\s*)?[A-Za-z_]\w*\s*=\s*\S/.test(text);
 }

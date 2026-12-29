@@ -14,6 +14,8 @@ export interface SlotCurrentComponent {
   version: string;
   interfaceId: string;
   enabled?: boolean;
+  webPort?: number;
+  assetNamespace?: string;
   config?: Record<string, unknown>;
 }
 
@@ -62,15 +64,20 @@ export function planKindReplacement(
 ): DynamicComponentConfig[] {
   return interfaces.map((manifestInterface, index) => {
     const previous = existing[index];
+    const sameInterface = previous?.packageName === packageName && previous.interfaceId === manifestInterface.id;
+
+    // A replacement may reuse the user-facing portal, never another plugin's database or options.
     return {
       package: packageName,
       version,
       interface: manifestInterface.id,
-      instanceId: previous?.instanceId ?? `${manifestInterface.kind}:${manifestInterface.id}`,
+      instanceId: sameInterface ? previous.instanceId : `${manifestInterface.kind}:${manifestInterface.id}`,
+      ...(previous?.webPort ? { webPort: previous.webPort } : {}),
+      ...(sameInterface && previous.assetNamespace ? { assetNamespace: previous.assetNamespace } : {}),
       ...(previous?.enabled === false ? { enabled: false } : {}),
       config: {
         ...manifestDefaults(manifestInterface),
-        ...(previous?.config ?? {}),
+        ...(sameInterface ? previous.config : {}),
       },
     };
   });

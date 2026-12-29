@@ -48,6 +48,7 @@ function parseInterface(value: unknown, index: number): DynamicManifestInterface
     web: parseWeb(value.web, index, kind),
     config: Array.isArray(value.config) ? value.config.filter(isRecord) : undefined,
     required: kinds(value.required),
+    environmentKeys: environmentKeys(value.environmentKeys),
     optional: kinds(value.optional),
     startup: parseStartup(value.startup, index),
   };
@@ -62,6 +63,15 @@ function kinds(value: unknown): string[] | undefined {
   return Array.isArray(value) ? value.filter((item) => typeof item === "string").map(systemKind) : undefined;
 }
 
+function environmentKeys(value: unknown): string[] | undefined {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || value.some((key) => typeof key !== "string" || !/^[A-Z_][A-Z_0-9]*$/.test(key))) {
+    throw new Error("environmentKeys must list individual environment variable names");
+  }
+
+  return [...new Set<string>(value)];
+}
+
 function parseStartup(value: unknown, index: number): DynamicManifestInterface["startup"] {
   if (value === undefined) return undefined;
   if (!isRecord(value) || !["always", "ifConfigured", "manual"].includes(String(value.when))) {
@@ -74,7 +84,13 @@ function parseStartup(value: unknown, index: number): DynamicManifestInterface["
 function parseWeb(value: unknown, index: number, kind: string): ManifestWebSurface {
   if (value === undefined) return { entry: `./web/${kind}`, export: "default", styles: "./web/styles.css", conventional: true };
   if (!isRecord(value)) throw new Error(`interfaces[${index}].web must be an object`);
+  const { canvas } = value;
+  if (canvas !== undefined && canvas !== "scene" && canvas !== "chat") {
+    throw new Error(`interfaces[${index}].web.canvas must be scene or chat`);
+  }
+
   return {
+    ...(canvas ? { canvas } : {}),
     entry: text(value.entry, `interfaces[${index}].web.entry`),
     export: optionalText(value.export, `interfaces[${index}].web.export`) ?? "default",
     styles: optionalText(value.styles, `interfaces[${index}].web.styles`),

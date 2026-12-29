@@ -13,7 +13,7 @@ export function ReplaceSelect({ kind, options }: { kind: InterfaceKind; options:
   const onChange = (value: string) => {
     const option = options.find((item) => item.packageName === value);
     if (!option) return;
-    if (!window.confirm(`Replace the ${label}? The runtime reloads.`)) return;
+    if (!window.confirm(`Vuoi usare ${option.packageName} per «${label}»? PLAIOS ricaricherà tutti i componenti.`)) return;
     swap.mutate({ kind, packageName: option.packageName, version: option.version });
   };
   return <>
@@ -21,12 +21,16 @@ export function ReplaceSelect({ kind, options }: { kind: InterfaceKind; options:
     className={TILE}
     value=""
     disabled={swap.isPending}
-    aria-label={`Replace ${label}`}
+    aria-label={`Sostituisci ${label}`}
     onChange={(event) => onChange(event.target.value)}
   >
-    <option value="">{swap.isPending ? "Replacing…" : `Replace ${label}…`}</option>
+    <option value="">{swap.isPending ? "Sostituzione…" : `Sostituisci ${label}…`}</option>
     {options.map((option) => <option key={option.packageName} value={option.packageName}>{option.packageName} {option.version}</option>)}
   </select>
-  {swap.error ? <p role="alert" className="basis-full text-xs text-destructive">{swap.error.message}</p> : null}
+  {swap.error ? (
+    <p role="alert" className="min-w-0 basis-full text-sm text-destructive [overflow-wrap:anywhere]">
+      Sostituzione non riuscita. {swap.error.message}
+    </p>
+  ) : null}
   </>;
 }

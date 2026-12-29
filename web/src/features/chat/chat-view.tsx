@@ -1,5 +1,7 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useEffect, type ReactNode } from "react";
+
+import { navigate } from "../../app/routes.js";
 
 import type { ChatAttachmentDto, RuntimeComponentDto } from "../../shared/types.js";
 import type { Conversations, Turn } from "../conversations/use-conversations.js";
@@ -14,6 +16,14 @@ import { TurnView } from "./turn-view.js";
 import { useSend } from "./use-send.js";
 import { useStickToBottom } from "./use-stick-to-bottom.js";
 
+const ASK_EVENT = "plaios:ask";
+
+/** Starts a turn from outside the chat (the canvas); ChatView stays mounted under every other view, so it hears it. */
+export function askInChat(text: string): void {
+  navigate("chat");
+  window.dispatchEvent(new CustomEvent<string>(ASK_EVENT, { detail: text }));
+}
+
 export function ChatView({ components, conversations }: { components: RuntimeComponentDto[]; conversations: Conversations }) {
   const { currentId, turns } = conversations;
   const { busy, send } = useSend(conversations);
@@ -21,6 +31,11 @@ export function ChatView({ components, conversations }: { components: RuntimeCom
   const earlier = useEarlier(conversations, scroll.scrollRef, scroll.release);
   const { stick } = scroll;
   const ask = useCallback((text: string, attachments?: ChatAttachmentDto[]) => { stick(); void send(text, attachments); }, [stick, send]);
+  useEffect(() => {
+    const onAsk = (event: Event) => ask((event as CustomEvent<string>).detail);
+    window.addEventListener(ASK_EVENT, onAsk);
+    return () => window.removeEventListener(ASK_EVENT, onAsk);
+  }, [ask]);
   const renderTurns = (list: Turn[]) => list.map((turn) => <TurnView key={turn.id} turn={turn} components={components} onAsk={ask} />);
 
   return <div className="flex h-full flex-col">

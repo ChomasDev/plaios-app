@@ -1,8 +1,6 @@
-import type { OpenUIComponentModule } from "@plaios/microfrontend";
 import { defineComponent } from "@openuidev/react-lang";
 import { openuiLibrary } from "@openuidev/react-ui/genui-lib";
-import { useQuery } from "@tanstack/react-query";
-import { createElement } from "react";
+import { createElement, useMemo } from "react";
 import { z } from "zod";
 
 import type { OpenUIPropSpec, RuntimeComponentDto } from "../../../shared/types.js";
@@ -11,24 +9,19 @@ import { PluginComponent } from "./plugin-component.js";
 export type Library = typeof openuiLibrary;
 type PluginDefinitions = NonNullable<NonNullable<Parameters<NonNullable<Library["extend"]>>[0]["components"]>["add"]>;
 
-/** The stock OpenUI library extended with every `openui` component the installed plugins' web modules export. */
+/** Declaring a renderer does not import its module or read its data. */
 export function useOpenUILibrary(components: RuntimeComponentDto[]): Library {
-  const withWeb = components.filter((item) => item.web && item.hasDataBridge && item.enabled !== false);
-  const query = useQuery({
-    queryKey: ["openui-library", withWeb.map((item) => `${item.instanceId}@${item.version}`)],
-    staleTime: Number.POSITIVE_INFINITY,
-    queryFn: async () => extend(firstByName((await Promise.all(withWeb.map(pluginComponents))).flat())),
-  });
-  return query.data ?? openuiLibrary;
+  return useMemo(() => extend(firstByName(components.flatMap(pluginComponents))), [components]);
 }
 
-async function pluginComponents(component: RuntimeComponentDto) {
-  const module = await import(/* @vite-ignore */ component.web!.moduleUrl).catch(() => ({})) as { openui?: OpenUIComponentModule[] };
-  return (module.openui ?? []).map((spec) => defineComponent({
+function pluginComponents(component: RuntimeComponentDto) {
+  if (!component.web || !component.enabled) return [];
+
+  return (component.chatComponents ?? []).map((spec) => defineComponent({
     name: spec.name,
     description: spec.description,
     props: z.object(Object.fromEntries(spec.props.map((prop) => [prop.name, zodFor(prop)]))),
-    component: ({ props }) => createElement(PluginComponent, { component, spec, args: props as Record<string, unknown> }),
+    component: ({ props }) => createElement(PluginComponent, { component, name: spec.name, args: props as Record<string, unknown> }),
   }));
 }
 

@@ -23,30 +23,50 @@ test("manifests published with kind `ai` load as system2", () => {
 
 test("plugins receive System 1 and System 2 they declare, picked by instanceId", () => {
   const runtime = new DynamicRuntime(".", ".", "plaios.yaml", { schemaVersion: 1, registry: "", server: { host: "", port: 0 }, components: [] } as never);
-  const jev = { name: "jev" };
-  const codex = { name: "codex" };
-  const openrouter = { name: "openrouter" };
+  const makeModel = (model: string) => ({
+    model,
+    provider: model,
+    settings: {},
+    privateCredential: "never-shared",
+    ask: async () => ({}),
+    processInput: async () => ({ type: "text", text: model }),
+    processWithFunctions: async () => ({ type: "text", text: model }),
+    functionCall: async () => ({}),
+  });
+  const jev = makeModel("jev");
+  const codex = makeModel("codex");
+  const openrouter = makeModel("openrouter");
   const internals = runtime as unknown as {
     components: unknown[];
-    componentOptions(manifestInterface: unknown, definition: unknown): Record<string, unknown>;
+    optionsFor(manifestInterface: unknown, definition: unknown, signal: AbortSignal): {
+      system1?: { model: string };
+      system2?: { model: string };
+    };
   };
+  const optionsFor = (entry: unknown, config = {}) =>
+    internals.optionsFor(entry, { instanceId: "action:demo", config }, new AbortController().signal);
+
   internals.components = [
     { definition: { instanceId: "system1:jev" }, descriptor: { kind: "system1" }, instance: jev },
-    { definition: { instanceId: "ai:codex" }, descriptor: { kind: "system2" }, instance: codex },
-    { definition: { instanceId: "ai:openrouter" }, descriptor: { kind: "system2" }, instance: openrouter },
+    { definition: { instanceId: "ai:codex" }, descriptor: { kind: "system2", instanceId: "ai:codex" }, instance: codex },
+    { definition: { instanceId: "ai:openrouter" }, descriptor: { kind: "system2", instanceId: "ai:openrouter" }, instance: openrouter },
   ];
-  const plugin = manifest("action", "    required: [env, system2]\n    optional: [system1]");
-  const plain = manifest("action", "    required: [env]");
+  const plugin = manifest("action", "    required: [system2]\n    optional: [system1]");
+  const plain = manifest("action", "    required: []");
 
-  const options = internals.componentOptions(plugin, {});
-  assert.equal(options.system1, jev);
-  assert.equal(options.system2, codex);
-  const picked = internals.componentOptions(plugin, { config: { system2Instance: "ai:openrouter" } });
-  assert.equal(picked.system2, openrouter);
-  assert.equal(internals.componentOptions(plain, {}).system2, undefined);
+  const options = optionsFor(plugin);
+  assert.equal(options.system1?.model, "jev");
+  assert.equal(options.system2?.model, "codex");
+  assert.notEqual(options.system1, jev);
+  assert.notEqual(options.system2, codex);
+  assert.ok(!("privateCredential" in options.system2!));
 
-  // The host's active model wins over config order, but not over a component's own pick.
+  const picked = optionsFor(plugin, { system2Instance: "ai:openrouter" });
+  assert.equal(picked.system2?.model, "openrouter");
+  assert.equal(optionsFor(plain).system2, undefined);
+
   (runtime as unknown as { config: { active: Record<string, string> } }).config.active = { system2: "ai:openrouter" };
-  assert.equal(internals.componentOptions(plugin, {}).system2, openrouter);
-  assert.equal(internals.componentOptions(plugin, { config: { system2Instance: "ai:codex" } }).system2, codex);
+  assert.equal(optionsFor(plugin).system2?.model, "openrouter");
+  assert.equal(optionsFor(plugin, { system2Instance: "ai:codex" }).system2?.model, "codex");
+  assert.throws(() => optionsFor(plugin, { system2Instance: "unknown" }), /Unknown component/);
 });

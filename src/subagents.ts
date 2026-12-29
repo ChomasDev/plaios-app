@@ -5,7 +5,7 @@ import type {
   AgentLoopEvent,
   AIProcessResult,
   Capability,
-  CapabilityDiscovery,
+  CapabilityCatalog,
   CapabilityExecutionContext,
   CapabilityManifest,
   CapabilityResult,
@@ -32,7 +32,7 @@ export interface SubagentReport { title: string; ok: boolean; report: string }
 /** What the host lends the capability: its live agent loop and catalog, and the chat work log. */
 export interface SubagentHost {
   agentLoop(): AgentLoop | undefined;
-  discovery(): CapabilityDiscovery | undefined;
+  discovery(): CapabilityCatalog | undefined;
   step(step: ChatStep): void;
   event(event: AgentLoopEvent, parentId: string): void;
 }
