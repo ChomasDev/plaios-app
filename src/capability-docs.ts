@@ -19,7 +19,7 @@ const manifest: CapabilityManifest = {
   description: "Reads the full documentation of another capability: when to use it, how its inputs work, its limits, its configuration and the chat components it can show. Call it before using a capability you are unsure about, or when a call failed and you need to know why.",
   inputSchema: {
     type: "object",
-    properties: { capabilityId: { type: "string", description: "The id of the capability to read, e.g. \"web.search\"." } },
+    properties: { capabilityId: { type: "string", description: "The id or the tool name of the capability to read, e.g. \"web.search\"." } },
     required: ["capabilityId"],
     additionalProperties: false,
   },
@@ -35,16 +35,19 @@ export class CapabilityDocsCapability implements Capability<CapabilityDocsInput,
 
   uiComponents(): readonly UIComponentSpec[] { return []; }
 
-  docs(): string { return "Pass the id of any capability to read its documentation. Unknown ids return the list of available ids."; }
+  docs(): string { return "Pass the id or the tool name of any capability to read its documentation. Unknown ones return the list of available ids."; }
 
   async execute(input: CapabilityDocsInput): Promise<CapabilityResult<{ capabilityId: string; markdown: string }>> {
     const entries = this.entries().filter((entry) => entry.capability.manifest.id !== CAPABILITY_DOCS_ID);
-    const entry = entries.find((candidate) => candidate.capability.manifest.id === input.capabilityId?.trim());
+    // A model knows the tool it calls by name, and has often never seen the id.
+    const wanted = input.capabilityId?.trim();
+    const entry = entries.find(({ capability: { manifest: { id } } }) => id === wanted)
+      ?? entries.find(({ capability: { manifest: { name } } }) => name === wanted);
     if (!entry) {
       const ids = entries.map((candidate) => candidate.capability.manifest.id).join(", ");
       return { success: false, error: { code: "UNKNOWN_CAPABILITY", message: `No capability "${input.capabilityId}". Available: ${ids}`, retryable: false } };
     }
-    return { success: true, data: { capabilityId: input.capabilityId, markdown: renderDocs(entry) } };
+    return { success: true, data: { capabilityId: entry.capability.manifest.id, markdown: renderDocs(entry) } };
   }
 }
 

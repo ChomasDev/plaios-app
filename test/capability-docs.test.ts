@@ -28,6 +28,11 @@ test("renders a capability's docs with config and chat components, never a secre
   assert.doesNotMatch(markdown, /sk-very-secret/);
 });
 
+test("finds the docs by the name of the tool too", async () => {
+  const result = await new CapabilityDocsCapability(() => [entry]).execute({ capabilityId: "search_demo" });
+  assert.equal(result.success && result.data.capabilityId, "demo.search");
+});
+
 test("lists the available ids for an unknown capability", async () => {
   const result = await new CapabilityDocsCapability(() => [entry]).execute({ capabilityId: "nope" });
   assert.equal(result.success, false);
