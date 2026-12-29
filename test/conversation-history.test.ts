@@ -173,6 +173,26 @@ test("owner history checks both user and session, even when the provider ignores
   assert.doesNotMatch(result.text, /private/);
 });
 
+test("writing in a voice chat goes on from what was said", async () => {
+  const request = message({ channel: "web", sessionId: "voice-live-1", text: "E quindi?" });
+  const spoken: MemoryEntry = {
+    id: "spoken",
+    kind: "working",
+    createdAt: request.createdAt,
+    content: "Parliamo dello schermo virtuale",
+    userId: request.userId,
+    sessionId: "voice-live-1",
+    metadata: { namespace: "chat-history", role: "user", channel: "voice-live" },
+  };
+  const memory = memoryWith([spoken]);
+  memory.recall = async (query = {}) =>
+    [spoken].filter((entry) => entry.sessionId === query.sessionId &&
+      Object.entries(query.metadata ?? {}).every(([key, value]) => entry.metadata?.[key] === value));
+  const result = await new ConversationHistory(memory).contextualize(request);
+
+  assert.match(result.text, /USER: Parliamo dello schermo virtuale/);
+});
+
 test("anonymous and guest history survives only within its channel, session and identity", async () => {
   const entries: MemoryEntry[] = [];
   const queries: MemoryQuery[] = [];

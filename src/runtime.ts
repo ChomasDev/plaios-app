@@ -22,11 +22,14 @@ import type {
   DatabaseProvider,
   InputInterface,
   Memory,
+  MemoryEntry,
+  MemoryQuery,
   Orchestrator,
   OutputInterface,
 } from "@plaios/core";
 
 import { AgentActivity } from "./agent-activity.js";
+import { recallForUser } from "./agent-memory-context.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { storageKey, validateAssetNamespace } from "./asset-access.js";
 import { CanvasRegistry, contributesToCanvas } from "./canvas-directory.js";
@@ -563,6 +566,14 @@ export class DynamicRuntime {
     const view = provider.scope(namespace);
     this.hostDatabases.set(namespace, { provider, view });
     return view;
+  }
+
+  /** The owner's own memory entries, for the history the host shows. */
+  async recall(query: MemoryQuery): Promise<MemoryEntry[]> {
+    const memory = this.provider<Memory>("memory");
+    const owner = this.ownerId();
+
+    return memory && owner ? recallForUser(memory, owner, query) : [];
   }
 
   async reload(): Promise<RuntimeSnapshot> {

@@ -42,7 +42,9 @@ function merge(summaries: ConversationSummaryDto[], local: Conversation[]): Conv
   const known = new Map(local.map((item) => [item.id, item]));
   const fromServer = summaries.map((summary) => {
     const mine = known.get(summary.id);
-    const stale = !mine?.loaded || (mine.turnCount !== summary.turnCount && !mine.turns.some(({ streaming }) => streaming));
+    // A voice chat also grows inside its last exchange.
+    const grew = mine?.turnCount !== summary.turnCount || (summary.channel && mine?.updatedAt !== summary.updatedAt);
+    const stale = !mine?.loaded || (grew && !mine.turns.some(({ streaming }) => streaming));
     return stale ? { ...summary, turns: mine?.turns ?? [], loaded: false } : { ...mine, ...summary, turnCount: mine.turns.length };
   });
   // Started here and not saved yet: stays on top.

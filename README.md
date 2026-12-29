@@ -28,7 +28,7 @@ The default URL is `http://127.0.0.1:3100/`. Main exposes private chat, settings
 | `/#voce` | The home with the voice window open |
 | `/#canvas` | Time-sensitive suggestions and the selected scene |
 | `/#chat` | Web conversation, tool progress, plans and cards |
-| `/#history` | Past conversations |
+| `/#history` | Past conversations, written and spoken. A voice chat opens like the others and can go on in writing |
 
 A component may declare a unique `webPort` **alongside** its `instanceId`. A listener on `127.0.0.1` embeds the existing standalone page or redirects to it. Its `/health` route checks the listener. It does not expose a second API. Main can assign, change or remove these ports at runtime. A conflict during an edit leaves the previous binding in place. The optional display receiver has its own protocol and credentials.
 

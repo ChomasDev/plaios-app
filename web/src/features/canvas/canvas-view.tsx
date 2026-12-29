@@ -94,13 +94,13 @@ export function CanvasView({ components }: { components: RuntimeComponentDto[] }
   />;
 }
 
-/** The latest generated (OpenUI) answers from the five most recent conversations, newest first. */
+/** The latest generated (OpenUI) answers from the five most recent written conversations, newest first. */
 function useRecentAnswers(): ChatTurnDto[] {
   const query = useQuery({
     queryKey: ["canvas-answers"],
     queryFn: async () => {
       const summaries = await requestJson<ConversationSummaryDto[]>("/api/conversations");
-      const recent = [...summaries].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5);
+      const recent = summaries.filter(({ channel }) => !channel).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5);
       const conversations = await Promise.all(recent.map(({ id }) => requestJson<ConversationDto>(`/api/conversations/item?id=${encodeURIComponent(id)}`)));
       return conversations.flatMap((item) => item.turns)
         .filter((turn) => !turn.streaming && turn.answer && isOpenUI(turn.answer))

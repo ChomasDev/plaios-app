@@ -1,8 +1,10 @@
 import { cn } from "@plaios/microfrontend";
+import { AudioLines } from "lucide-react";
 
 import { formatAgo } from "../../shared/format.js";
 import type { ConversationStatus } from "../../shared/types.js";
 import { Avatar, type Face } from "../../shared/ui/avatar.js";
+import { channelName } from "../agents/channels.js";
 import { conversationStatus, type Conversation } from "./use-conversations.js";
 
 const STATES: Record<ConversationStatus, { label: string; face: Face; className: string }> = {
@@ -13,7 +15,7 @@ const STATES: Record<ConversationStatus, { label: string; face: Face; className:
 };
 
 export function ConversationRow({ conversation, current, onPick }: { conversation: Conversation; current: boolean; onPick(): void }) {
-  const { title, turnCount, updatedAt } = conversation;
+  const { title, turnCount, updatedAt, channel } = conversation;
   const status = conversationStatus(conversation);
   const state = status ? STATES[status] : undefined;
 
@@ -29,6 +31,7 @@ export function ConversationRow({ conversation, current, onPick }: { conversatio
         <span className="block truncate font-[550]">{title || "Senza titolo"}</span>
         <span className="block truncate text-sm text-muted-foreground">
           {state ? <span className={cn("font-[550]", state.className)}>{state.label}, </span> : null}
+          {channel ? <><AudioLines aria-hidden className="mr-1 inline size-3.5 align-[-2px]" />{channelName(channel)}, </> : null}
           {turnCount === 1 ? "1 messaggio" : `${turnCount} messaggi`}
         </span>
       </span>

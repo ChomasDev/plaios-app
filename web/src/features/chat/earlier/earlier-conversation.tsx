@@ -18,6 +18,6 @@ export function EarlierConversation({ conversation, children }: { conversation: 
     className={cn("space-y-10 pt-10", !settled && "overflow-hidden")}
   >
     <AnimatePresence initial={false}>{children}</AnimatePresence>
-    <ConversationDivider startedAt={conversation.startedAt} />
+    <ConversationDivider conversation={conversation} />
   </motion.section>;
 }

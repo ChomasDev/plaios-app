@@ -214,6 +214,8 @@ export type ConversationStatus = "working" | "awaiting-input" | "failed" | "comp
 
 export interface ConversationSummaryDto {
   id: string;
+  /** Where it was spoken, for a voice chat; absent for one written here. */
+  channel?: string;
   title: string;
   startedAt: string;
   updatedAt: string;

@@ -156,7 +156,8 @@ export class ConversationHistory {
       recallForUser(this.memory, userId, {
         sessionId: message.sessionId,
         kinds: ["working"],
-        metadata: { namespace: CHAT_NAMESPACE, channel: message.channel },
+        // No channel: a voice chat can go on in writing, and it is still one conversation.
+        metadata: { namespace: CHAT_NAMESPACE },
         limit: HISTORY_LIMIT,
         order: "newest",
       }),

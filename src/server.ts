@@ -27,6 +27,7 @@ import { DynamicRuntime } from "./runtime.js";
 import { getStorePackage, listStorePackages } from "./store-catalog.js";
 import type { ChatTurnDto, ConversationDto, InterfaceKind, ModelKind } from "./types.js";
 import { INTERFACE_KINDS, MODEL_KINDS, isRecord } from "./types.js";
+import { VoiceCalls, continuedCall, withCalls } from "./voice-calls.js";
 
 export interface StartDynamicAppOptions {
   currentDirectory?: string;
@@ -100,6 +101,7 @@ async function startServer(options: StartDynamicAppOptions, logs: HostLogs): Pro
   const pluginRoots = await Promise.all([...installed].map((path) => realpath(path)));
   const runtime = new DynamicRuntime(projectRoot, runtimeRoot, configPath, config);
   const conversations = new ConversationStore(() => runtime.hostDatabase(CHAT_NAMESPACE));
+  const calls = new VoiceCalls(() => runtime.hostDatabase(CHAT_NAMESPACE), (query) => runtime.recall(query));
   const uploads = new UploadStore(join(dirname(configPath), ".agent-os", "uploads"));
   await runtime.load();
 
@@ -128,7 +130,7 @@ async function startServer(options: StartDynamicAppOptions, logs: HostLogs): Pro
       runtime.pluginBoundary.vitePlugin(),
       react(),
       tailwindcss(),
-      runtimeApi(runtime, logs, conversations, uploads, options),
+      runtimeApi(runtime, logs, conversations, calls, uploads, options),
     ],
     resolve: { dedupe: ["react", "react-dom", "@plaios/microfrontend"] },
     optimizeDeps: { include: ["react", "react-dom", "react/jsx-runtime", "@plaios/microfrontend"] },
@@ -205,6 +207,7 @@ function runtimeApi(
   runtime: DynamicRuntime,
   logs: HostLogs,
   conversations: ConversationStore,
+  calls: VoiceCalls,
   uploads: UploadStore,
   options: Pick<StartDynamicAppOptions, "allowRequest" | "allowAction">,
 ): Plugin {
@@ -373,13 +376,20 @@ function runtimeApi(
             return followTurn(chatTurns, turnId, response);
           }
           if (request.method === "GET" && url.pathname === "/api/conversations") {
-            return json(response, 200, await conversations.list());
+            const spoken = calls.list().catch((error: unknown) => {
+              console.warn("[dynamic] Voice chats not listed:", error instanceof Error ? error.message : error);
+
+              return [];
+            });
+
+            return json(response, 200, withCalls(await conversations.list(), await spoken));
           }
           if (request.method === "GET" && url.pathname === "/api/conversations/questions") {
             return json(response, 200, await conversations.questions());
           }
           if (request.method === "GET" && url.pathname === "/api/conversations/item") {
-            const conversation = await conversations.get(url.searchParams.get("id") ?? "");
+            const id = url.searchParams.get("id") ?? "";
+            const conversation = continuedCall(await calls.get(id), await conversations.get(id));
             return conversation ? json(response, 200, conversation) : json(response, 404, { error: "Unknown conversation" });
           }
           if (request.method === "POST" && url.pathname === "/api/conversations/visit") {
