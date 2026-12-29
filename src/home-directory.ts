@@ -1,4 +1,4 @@
-import type { HomeAnswer, HomeContext, HomeContributor, HomeEntry } from "@plaios/core/domain";
+import type { HomeAnswer, HomeContext, HomeContributor, HomeEntry, HomeOverviewEntry } from "@plaios/core/domain";
 import { z } from "zod";
 
 import { memoryUserId } from "./agent-memory-context.js";
@@ -14,16 +14,34 @@ const MAX_ITEMS = 50;
 const id = z.string().min(1).max(512).refine((value) => value === value.trim() && !/\p{Cc}|\p{Cf}/u.test(value));
 const label = z.string().trim().min(1).max(160);
 const prompt = z.string().trim().min(1).max(4_096).optional();
+const instant = z.iso.datetime({ offset: true }).optional().catch(undefined);
+const url = z.url({ protocol: /^https$/ }).max(2_048).optional().catch(undefined);
 const answer = z.object({ instanceId: id, id, choice: id.optional() }).strict();
 const item = z.object({
   id,
   kind: z.enum(["todo", "news", "scheduled"]),
   title: z.string().trim().min(1).max(512),
   detail: z.string().max(1_024).optional(),
-  at: z.iso.datetime({ offset: true }).optional().catch(undefined),
+  at: instant,
   choices: z.array(z.object({ id, label, prompt })).min(1).max(4).optional(),
   prompt,
-  url: z.url({ protocol: /^https$/ }).max(2_048).optional().catch(undefined),
+  url,
+  // It ends up in an address, so only an encoded query passes.
+  page: z.string().max(512).regex(/^[\w.~%=&+-]+$/).optional().catch(undefined),
+});
+const overview = z.object({
+  title: z.string().trim().min(1).max(80),
+  value: z.string().trim().min(1).max(80).optional(),
+  detail: z.string().max(240).optional(),
+  trend: z.array(z.object({ label: z.string().max(80), value: z.number().nonnegative(), text: z.string().max(160) })).max(60).optional(),
+  items: z.array(z.object({
+    id,
+    title: label,
+    detail: z.string().max(240).optional(),
+    status: z.enum(["ok", "attention", "idle"]).optional(),
+    at: instant,
+    url,
+  })).max(20).optional(),
 });
 
 export function contributesToHome(value: unknown): value is HomeContributor {
@@ -45,6 +63,20 @@ export class HomeRegistry {
     const unseen = await this.seen.unseen(entries.flat());
 
     return this.authorized(context) ? unseen : [];
+  }
+
+  /** What each component keeps in sight, whatever happened to its items. */
+  async overview(context: HomeContext): Promise<HomeOverviewEntry[]> {
+    if (!this.authorized(context)) return [];
+
+    const entries = await Promise.all(this.sources().map(async ({ instanceId, contributor }) => {
+      if (typeof contributor.homeOverview !== "function") return [];
+
+      const parsed = overview.safeParse(await bounded(context, (ctx) => contributor.homeOverview!(ctx)));
+      return parsed.success ? [{ ...parsed.data, instanceId }] : [];
+    }));
+
+    return this.authorized(context) ? entries.flat() : [];
   }
 
   async settle(context: HomeContext, target: HomeAnswer): Promise<boolean> {

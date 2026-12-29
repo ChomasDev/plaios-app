@@ -232,6 +232,9 @@ function runtimeApi(
           if (request.method === "GET" && url.pathname === "/api/home") {
             return json(response, 200, await runtime.homeItems(url.searchParams.get("locale") ?? "it"));
           }
+          if (request.method === "GET" && url.pathname === "/api/home/overview") {
+            return json(response, 200, await runtime.homeOverview(url.searchParams.get("locale") ?? "it"));
+          }
           if (request.method === "POST" && url.pathname === "/api/home/settle") {
             const settled = await runtime.settleHomeItem(await bodyJson(request) as HomeAnswer);
             return json(response, 200, { settled });

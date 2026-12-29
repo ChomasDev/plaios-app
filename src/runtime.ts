@@ -14,6 +14,7 @@ import type {
   EventBusProvider,
   HomeAnswer,
   HomeEntry,
+  HomeOverviewEntry,
   MainEntry,
   System1,
   System2,
@@ -142,6 +143,12 @@ export class DynamicRuntime {
     const userId = this.ownerId();
 
     return userId ? this.home.items({ userId, signal: this.generation.signal, locale }) : [];
+  }
+
+  async homeOverview(locale?: string): Promise<readonly HomeOverviewEntry[]> {
+    const userId = this.ownerId();
+
+    return userId ? this.home.overview({ userId, signal: this.generation.signal, locale }) : [];
   }
 
   async settleHomeItem(answer: HomeAnswer): Promise<boolean> {

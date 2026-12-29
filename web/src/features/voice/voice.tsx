@@ -1,4 +1,4 @@
-import { Button, cn } from "@plaios/microfrontend";
+import { Button, cn, type CallScreen } from "@plaios/microfrontend";
 import { AudioLines, X } from "lucide-react";
 import { useState } from "react";
 
@@ -11,12 +11,15 @@ import { LiveCall, useLiveVoice } from "./live-call.js";
 import { useScreen, type Screen } from "./use-screen.js";
 import "./voice.css";
 
+type CallAgents = NonNullable<CallScreen["agents"]>;
+
 const SIZE = { width: 372, height: 236 };
 
 /** The button in the corner, on every page, and the call it opens. The call goes on while you move around. */
-export function Voice({ components, apps, isOpen, onOpenChange, onAsk }: {
+export function Voice({ components, apps, agents, isOpen, onOpenChange, onAsk }: {
   components: readonly RuntimeComponentDto[];
   apps: readonly App[];
+  agents: CallAgents;
   isOpen: boolean;
   onOpenChange(isOpen: boolean): void;
   /** Gives what was said to an agent. */
@@ -39,12 +42,18 @@ export function Voice({ components, apps, isOpen, onOpenChange, onAsk }: {
       {isOpen ? <X className="size-6" /> : <AudioLines className="size-6" />}
     </button>
     {isOpen ? <Panel id="voce" title="PLAIOS" size={SIZE} onClose={close}>
-      {live ? <LiveOrDictation live={live} screen={screen} onAsk={onAsk} onEnd={close} /> : <Dictation screen={screen} onAsk={onAsk} />}
+      {live ? <LiveOrDictation live={live} screen={screen} agents={agents} onAsk={onAsk} onEnd={close} /> : <Dictation screen={screen} onAsk={onAsk} />}
     </Panel> : null}
   </>;
 }
 
-function LiveOrDictation({ live, screen, onAsk, onEnd }: { live: RuntimeComponentDto; screen: Screen; onAsk(text: string): void; onEnd(): void }) {
+function LiveOrDictation({ live, screen, agents, onAsk, onEnd }: {
+  live: RuntimeComponentDto;
+  screen: Screen;
+  agents: CallAgents;
+  onAsk(text: string): void;
+  onEnd(): void;
+}) {
   const { data, startCall, isPending, isReady } = useLiveVoice(live);
   // A page opened by a link has no right to sound until it is touched.
   const [isStarted, setStarted] = useState(() => navigator.userActivation?.hasBeenActive ?? true);
@@ -53,5 +62,5 @@ function LiveOrDictation({ live, screen, onAsk, onEnd }: { live: RuntimeComponen
   if (!isReady || !startCall) return <Dictation live={live} screen={screen} onAsk={onAsk} />;
   if (!isStarted) return <CallCard mood="Pronto" isActive={false} action={<Button onClick={() => setStarted(true)}>Parla</Button>} />;
 
-  return <LiveCall component={live} data={data} startCall={startCall} screen={screen} onEnd={onEnd} />;
+  return <LiveCall component={live} data={data} startCall={startCall} screen={screen} agents={agents} onEnd={onEnd} />;
 }

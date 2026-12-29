@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Database, HomeContributor, HomeItem } from "@plaios/core/domain";
+import type { Database, HomeContributor, HomeItem, HomeOverview } from "@plaios/core/domain";
 
 import { HomeRegistry, contributesToHome } from "../src/home-directory.js";
 import { SeenNews } from "../src/seen-news.js";
@@ -41,6 +41,29 @@ test("shows valid items to the owner only", async () => {
   ]);
   assert.deepEqual(await home.items({ userId: "altro" }), []);
   assert.equal(contributesToHome({}), false);
+});
+
+test("an overview is bounded, checked and shown to the owner only", async () => {
+  const good = { title: "Costi", value: "3 $", trend: [{ label: "2026-12-29", value: 3, text: "29 dicembre, 3 $" }] };
+  let answer: unknown = good;
+  const home = registry({ homeItems: async () => [], homeOverview: async () => answer as HomeOverview });
+
+  assert.deepEqual(await home.overview(context), [{ ...good, instanceId: "lists:1" }]);
+  assert.deepEqual(await home.overview({ userId: "altro" }), []);
+
+  for (answer of [undefined, { title: "" }, { ...good, trend: [{ label: "x", value: NaN, text: "" }] }]) {
+    assert.deepEqual(await home.overview(context), []);
+  }
+  assert.deepEqual(await registry({ homeItems: async () => [] }).overview(context), []);
+});
+
+test("the page of an item is an encoded query, never another address", async () => {
+  const home = registry({ homeItems: async () => [
+    { id: "1", kind: "scheduled", title: "Briefing", page: "edit=cronjob-1" },
+    { id: "2", kind: "scheduled", title: "Briefing", page: "edit=1#main/other" },
+  ] });
+
+  assert.deepEqual((await home.items(context)).map(({ page }) => page), ["edit=cronjob-1", undefined]);
 });
 
 test("a component that fails or hangs does not block the home", async () => {

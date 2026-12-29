@@ -19,12 +19,12 @@ export function parseHash(hash = location.hash): Route {
       const [selectedId, agentId] = rest.map(decodeURIComponent);
       return { view: "agent", selectedId, agentId };
     }
-    case "main": return { view: "main", selectedId: value };
+    case "main": return { view: "main", selectedId: value.split("?")[0] };
     case "cameras": {
       const [selectedId, query] = rest.map(decodeURIComponent);
       return { view: "cameras", selectedId, query };
     }
-    case "plugin": return { view: "plugin", selectedId: value };
+    case "plugin": return { view: "plugin", selectedId: value.split("?")[0] };
     case "component": return { view: "components", selectedId: value.split("?")[0] };
     case "package": return { view: "store", packageName: value };
     case "store": return { view: "store", query: value };
@@ -52,12 +52,13 @@ export function openComponent(instanceId: string): void {
   location.hash = componentHref(instanceId);
 }
 
-export function mainHref(instanceId: string): string {
-  return `#main/${encodeURIComponent(instanceId)}`;
+/** `page` is a query the app's own page reads from the address, to show one thing. */
+export function mainHref(instanceId: string, page?: string): string {
+  return `#main/${encodeURIComponent(instanceId)}${page ? `?${page}` : ""}`;
 }
 
-export function standaloneHref(instanceId: string): string {
-  return `#plugin/${encodeURIComponent(instanceId)}`;
+export function standaloneHref(instanceId: string, page?: string): string {
+  return `#plugin/${encodeURIComponent(instanceId)}${page ? `?${page}` : ""}`;
 }
 
 /** The cameras of one integration; `about` is a camera or a place. */

@@ -62,7 +62,7 @@ export function WindowsProvider({ children }: { children: ReactNode }) {
         onExpand={(next) => setPages((current) => current.map((page) => page.id === id ? { ...page, expanded: next } : page))}
         onClose={() => close(id)}
       >
-        <iframe title={title} src={url} allow="microphone; camera; clipboard-write; fullscreen" />
+        <iframe key={url} title={title} src={url} allow="microphone; camera; clipboard-write; fullscreen" />
       </FloatingWindow>)}
     </div>
     <div ref={setPanels} className="relative z-40" />

@@ -1,0 +1,39 @@
+/* Text inside answers: PLAIOS links, and tables and quotes drawn with a thin line instead of a box. */
+.openui-markdown-renderer {
+  overflow-wrap: anywhere;
+}
+.openui-markdown-renderer .openui-markdown-renderer-link {
+  color: var(--primary);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.openui-markdown-renderer .openui-markdown-renderer-code {
+  border: 0;
+  font-family: var(--font-code);
+  font-size: 0.87em;
+}
+.openui-markdown-renderer blockquote {
+  margin: 14px 0;
+  border-left: 2px solid var(--border);
+  font-style: normal;
+  color: var(--muted-foreground);
+}
+.openui-markdown-renderer blockquote > *:first-child::before,
+.openui-markdown-renderer blockquote > *:last-child::after {
+  content: none;
+}
+.openui-answer .openui-table-container,
+.openui-markdown-renderer .openui-table-container {
+  border: 0;
+  border-radius: 0;
+}
+.openui-table-container .openui-table-row:nth-child(even) {
+  background: none;
+}
+.openui-table-container :is(.openui-table-cell, .openui-table-head):first-child {
+  padding-left: 0;
+}
+.openui-table-container .openui-table-cell {
+  white-space: normal;
+}

@@ -30,6 +30,7 @@ export class TurnScope {
   finished = false;
   private readonly unreported = new Set<{ model: string }>();
   private readonly models = new Map<string, TurnModelUsage>();
+  private readonly unpriced = new Set<string>();
 
   constructor(message: InputMessage) {
     this.origin = structuredClone(message);
@@ -82,6 +83,14 @@ export class TurnScope {
     run.model = this.models.size === 1 ? model : "multiple";
     run.modelCalls = (run.modelCalls ?? 0) + usage.calls;
     run.estimatedTokens ||= row.estimated;
+
+    // One report without a price leaves its model without one: a partial sum would look complete.
+    if (!price(usage.costUsd)) {
+      this.unpriced.add(model);
+      delete row.costUsd;
+    } else if (!this.unpriced.has(model)) {
+      row.costUsd = (row.costUsd ?? 0) + usage.costUsd;
+    }
 
     for (const key of ["inputTokens", "outputTokens"] as const) {
       const value = usage[key];
@@ -143,6 +152,10 @@ function modelName(value: string): string {
 
 function count(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function price(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
 /** Observers cannot keep the user's reply open or inherit a live turn's authority. */

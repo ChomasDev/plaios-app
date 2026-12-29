@@ -1,3 +1,4 @@
+import { TextContentWrapper } from "@openuidev/react-ui";
 import { cn } from "@plaios/microfrontend";
 import { ChevronLeft, Maximize2, PictureInPicture2, X } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -7,7 +8,6 @@ import { formatWhen } from "../../shared/format.js";
 import type { AgentDetailDto, ChatStep, RuntimeComponentDto } from "../../shared/types.js";
 import { Avatar } from "../../shared/ui/avatar.js";
 import { useNow } from "../../shared/use-now.js";
-import { Markdown } from "../chat/markdown.js";
 import { ThinkingDots } from "../chat/thinking-dots.js";
 import { TurnView } from "../chat/turn-view.js";
 import { useStickToBottom } from "../chat/use-stick-to-bottom.js";
@@ -197,7 +197,7 @@ function ChildActivity({ steps, agentId, live }: { steps: ChatStep[]; agentId: s
 
   return <div className="space-y-5">
     <Timeline steps={rooted(steps, agentId)} streaming={live} now={now} />
-    {report ? <div className="leading-7"><Markdown text={report} /></div> : live ? <ThinkingDots /> : null}
+    {report ? <TextContentWrapper textMarkdown={report} /> : live ? <ThinkingDots /> : null}
   </div>;
 }
 

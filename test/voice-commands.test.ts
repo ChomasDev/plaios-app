@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { camerasHref, parseHash } from "../web/src/app/routes.js";
+import { camerasHref, mainHref, parseHash, standaloneHref } from "../web/src/app/routes.js";
 import { appsFor } from "../web/src/features/apps/apps-model.js";
 import { commandFor, targetsFor } from "../web/src/features/voice/commands.js";
 import type { RuntimeComponentDto } from "../web/src/shared/types.js";
@@ -67,4 +67,10 @@ test("everything else goes to the agent", () => {
   ]) {
     assert.equal(commandFor(sentence, targets).type, "ask", sentence);
   }
+});
+
+test("a query for the page of an app does not become part of its id", () => {
+  assert.equal(mainHref(home.instanceId, "edit=1"), `${mainHref(home.instanceId)}?edit=1`);
+  assert.deepEqual(parseHash(mainHref(home.instanceId, "edit=1")), { view: "main", selectedId: home.instanceId });
+  assert.deepEqual(parseHash(standaloneHref(home.instanceId, "edit=1")), { view: "plugin", selectedId: home.instanceId });
 });

@@ -7,8 +7,8 @@ const TABLE_ROW = /^\s*\|.*\|\s*$/;
 const HEADING_CLASS = ["mt-8 mb-3 text-2xl font-semibold tracking-tight first:mt-0", "mt-8 mb-3 border-b pb-2 text-lg font-semibold", "mt-6 mb-2 font-semibold"];
 
 /**
- * Renders the markdown subset models and READMEs actually use as React nodes, so content can never inject HTML.
- * `document` gives headings real sizes, for READMEs rather than chat answers.
+ * Renders the markdown subset READMEs and requests actually use as React nodes, so content can never inject HTML.
+ * `document` gives headings real sizes, for READMEs rather than requests. Answers go through the OpenUI library.
  */
 export function Markdown({ text, document }: { text: string; document?: boolean }) {
   const lines = text.split("\n");

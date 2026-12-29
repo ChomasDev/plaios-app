@@ -12,9 +12,9 @@ export const hasRoom = () => matchMedia("(min-width: 700px)").matches;
 export function useAppWindow() {
   const { open } = useWindows();
 
-  return useCallback(({ component, title, icon }: App, options?: { expanded?: boolean }) => {
+  return useCallback(({ component, title, icon }: App, { page, ...options }: { expanded?: boolean; page?: string } = {}) => {
     if (!hasRoom()) {
-      location.hash = mainHref(component.instanceId);
+      location.hash = mainHref(component.instanceId, page);
       return;
     }
 
@@ -22,7 +22,7 @@ export function useAppWindow() {
       id: component.instanceId,
       title,
       icon: panelIcon(component.kind, icon),
-      url: `/?frame${standaloneHref(component.instanceId)}`,
+      url: `/?frame${standaloneHref(component.instanceId, page)}`,
     }, options);
   }, [open]);
 }

@@ -1,9 +1,9 @@
+import { TextContentWrapper } from "@openuidev/react-ui";
 import { motion } from "framer-motion";
 
 import type { RuntimeComponentDto } from "../../shared/types.js";
 import type { Turn } from "../conversations/use-conversations.js";
 import { Surface } from "../surface/surface.js";
-import { Markdown } from "./markdown.js";
 import { GenerativeAnswer } from "./openui/generative-answer.js";
 import { ThinkingDots } from "./thinking-dots.js";
 import { WorkLog } from "./work-log.js";
@@ -33,7 +33,7 @@ function AnswerBody({ turn, components, onAsk }: AnswerProps) {
   if (turn.error) return <p className="text-destructive">{turn.error}</p>;
   if (turn.answer === undefined) return <ThinkingDots />;
   if (isOpenUI(turn.answer)) return <GenerativeAnswer text={turn.answer} streaming={turn.streaming === true} components={components} onAsk={onAsk} />;
-  return <Markdown text={turn.answer} />;
+  return <TextContentWrapper textMarkdown={turn.answer} />;
 }
 
 /** Cards of the components the agent used for this answer. */

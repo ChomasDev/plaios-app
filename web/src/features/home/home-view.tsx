@@ -1,13 +1,17 @@
 import { cn } from "@plaios/microfrontend";
 import type { HomeEntry } from "@plaios/core/domain";
+import { SlidersHorizontal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { mainHref } from "../../app/routes.js";
 import { formatWhen } from "../../shared/format.js";
 import { Avatar } from "../../shared/ui/avatar.js";
 import { AgentRow, AgentTeam } from "../agents/agent-row.js";
 import { headline, type AgentLists } from "../agents/agents-model.js";
+import { useAppWindow } from "../apps/use-app-window.js";
 import type { Apps } from "../apps/use-apps.js";
 import { NewsItem, TodoItem, WaitingAgent } from "./home-items.js";
+import { Overview } from "./overview.js";
 import type { Home } from "./use-home.js";
 
 const SHOWN = 5;
@@ -50,9 +54,10 @@ export function HomeView({ agents, home, apps, openId, openAgentId, onStart, onO
               {agents.finished.map((entry) => <li key={entry.id}><AgentRow entry={entry} current={entry.id === openId && !openAgentId} quiet /></li>)}
             </Fold> : null}
             {home.scheduled.length ? <Fold label={`In programma, ${home.scheduled.length}`} names={home.scheduled.map(({ title }) => title)}>
-              {home.scheduled.map((item) => <ScheduledRow key={home.keyOf(item)} item={item} />)}
+              {home.scheduled.map((item) => <ScheduledRow key={home.keyOf(item)} item={item} apps={apps} />)}
             </Fold> : null}
           </div>
+          {isSide ? null : <Overview apps={apps} />}
         </div>
 
         <div className={cn("contents", !isSide && "lg:block")}>
@@ -100,7 +105,7 @@ function Shorten({ items }: { items: ReactNode[] }) {
 }
 
 function Fold({ label, names, children }: { label: string; names: readonly string[]; children: ReactNode }) {
-  return <details className="open:basis-full">
+  return <details className="min-w-0 max-w-full open:basis-full">
     <summary className="-ml-2 flex w-fit list-none items-center gap-2.5 rounded-[10px] px-2 py-1.5 text-[14.5px] text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground [&::-webkit-details-marker]:hidden">
       <span className="flex -space-x-1.5 *:rounded-full *:ring-2 *:ring-background">
         {names.slice(0, 4).map((name, index) => <Avatar key={index} name={name} size={22} />)}
@@ -111,10 +116,31 @@ function Fold({ label, names, children }: { label: string; names: readonly strin
   </details>;
 }
 
-function ScheduledRow({ item }: { item: HomeEntry }) {
-  return <li className="flex items-center gap-3 py-[7px]">
+/** It opens where its name, time and request can be changed. */
+function ScheduledRow({ item, apps }: { item: HomeEntry; apps: Apps }) {
+  const openWindow = useAppWindow();
+  const app = apps.find(item.instanceId);
+  const content = <>
     <Avatar name={item.title} size={32} />
-    <span className="min-w-0 flex-1 truncate text-[15px] font-[550]">{item.title}</span>
+    <span className="min-w-0 flex-1 truncate text-[15px] font-[550] decoration-foreground/35 underline-offset-[3px] group-hover:underline">{item.title}</span>
     {item.at ? <time dateTime={item.at} className="shrink-0 text-sm text-muted-foreground">{formatWhen(item.at)}</time> : null}
+  </>;
+  if (!app) return <li className="flex items-center gap-3 py-[7px]">{content}</li>;
+
+  return <li>
+    <a
+      href={mainHref(item.instanceId, item.page)}
+      title={`Modifica ${item.title}`}
+      className="group flex items-center gap-3 rounded-md py-[7px]"
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+
+        event.preventDefault();
+        openWindow(app, { page: item.page });
+      }}
+    >
+      {content}
+      <SlidersHorizontal aria-hidden="true" className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
+    </a>
   </li>;
 }

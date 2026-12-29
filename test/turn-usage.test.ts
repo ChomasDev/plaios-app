@@ -64,6 +64,19 @@ test("turns aggregate model IDs once, retain totals and never publish input or p
   assert.deepEqual(turn.run.modelUsage, expected);
 });
 
+test("a model keeps its price only while every report has one", async () => {
+  const turn = scope();
+  const report = { calls: 1, inputTokens: 10, outputTokens: 1, estimated: false };
+  turn.usage({ ...report, model: "priced", costUsd: 0.5 });
+  turn.usage({ ...report, model: "priced", costUsd: 0.25 });
+  turn.usage({ ...report, model: "partial", costUsd: 0.5 });
+  turn.usage({ ...report, model: "partial" });
+  turn.usage({ ...report, model: "partial", costUsd: 0.5 });
+  const { modelUsage } = await finish(turn);
+
+  assert.deepEqual((modelUsage as TurnModelUsage[]).map(({ model, costUsd }) => [model, costUsd]), [["priced", 0.75], ["partial", undefined]]);
+});
+
 test("unreported and invalid counts stay incomplete when the same model later reports both sides", async () => {
   const turn = scope();
   turn.watchUsage("one");

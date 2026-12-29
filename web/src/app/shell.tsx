@@ -71,6 +71,7 @@ export function Shell({ route, components, conversations, theme }: {
     const id = startNew();
     void send(id, text, attachments);
     location.hash = agentHref(id);
+    return id;
   }, [startNew, send]);
   useAskInChat(start);
 
@@ -84,6 +85,20 @@ export function Shell({ route, components, conversations, theme }: {
     if (kind === "agent") location.hash = agentHref(id!);
     const found = kind === "app" ? apps.find(id!) : undefined;
     if (found) openWindow(found);
+  };
+
+  const startedByVoice = useRef<string>(undefined);
+  const callAgents = {
+    start: (task: string) => {
+      startedByVoice.current = start(task);
+      return true;
+    },
+    show: () => {
+      const [newest] = [...agents.active, ...agents.finished].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+      const id = startedByVoice.current ?? newest?.id;
+      if (id) location.hash = agentHref(id);
+      return id !== undefined;
+    },
   };
 
   const turns = target === undefined ? [] : conversations.conversations.find(({ id }) => id === target)?.turns ?? [];
@@ -101,7 +116,7 @@ export function Shell({ route, components, conversations, theme }: {
   return <div className="relative flex h-svh flex-col overflow-hidden">
     <Header route={route} apps={apps.list} attention={components.filter((item) => componentHealth(item) === "error").length} />
     <main className="relative min-h-0 flex-1">
-      {isHome ? <div className={cn("h-full", openId && "lg:grid lg:grid-cols-[440px_minmax(0,1fr)]")}>
+      {isHome ? <div className={cn("h-full", openId && "lg:grid lg:grid-cols-[440px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]")}>
         <Scroller className={cn(openId && "border-r max-lg:hidden")}>
           <HomeView agents={agents} home={home} apps={apps} openId={openId} openAgentId={route.agentId} onStart={start} onOffer={(text) => setOffer({ text })} />
         </Scroller>
@@ -114,7 +129,7 @@ export function Shell({ route, components, conversations, theme }: {
       {["components", "store", "settings"].includes(route.view) ? <Suspense><ManageView route={route} components={components} theme={theme} /></Suspense> : null}
       {isHome || route.view === "chat" ? <Dock beside={openId !== undefined}><Composer key={target ?? "new"} {...composer} /></Dock> : null}
     </main>
-    <Voice components={components} apps={apps.list} isOpen={isCalling} onOpenChange={setCalling} onAsk={reply} />
+    <Voice components={components} apps={apps.list} agents={callAgents} isOpen={isCalling} onOpenChange={setCalling} onAsk={reply} />
   </div>;
 }
 

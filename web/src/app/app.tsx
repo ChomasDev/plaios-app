@@ -3,6 +3,7 @@ import { useEffect } from "react";
 
 import { AppBody } from "../features/apps/app-page.js";
 import { Cameras } from "../features/cameras/cameras.js";
+import { AnswerTheme } from "../features/chat/openui/answer-theme.js";
 import { useConversations } from "../features/conversations/use-conversations.js";
 import { WindowsProvider } from "../features/windows/windows.js";
 import { requestJson, useRuntime } from "../shared/api.js";
@@ -24,7 +25,7 @@ export function App() {
     if (route.view === "cameras") return <CamerasPage id={route.selectedId} about={route.query ?? ""} />;
   }
 
-  return <ControlPlane route={route} theme={theme} />;
+  return <AnswerTheme isDark={theme.dark}><ControlPlane route={route} theme={theme} /></AnswerTheme>;
 }
 
 /** Only this component, even on a port that serves nothing else. */

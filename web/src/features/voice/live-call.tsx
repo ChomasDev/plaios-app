@@ -1,4 +1,4 @@
-import { Button, cn, type CallState, type LiveCall as Call, type StartCall } from "@plaios/microfrontend";
+import { Button, cn, type CallScreen, type CallState, type LiveCall as Call, type StartCall } from "@plaios/microfrontend";
 import { useQuery } from "@tanstack/react-query";
 import { Mic, MicOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -35,11 +35,12 @@ export function useLiveVoice(component: RuntimeComponentDto) {
 }
 
 /** A conversation with a voice model. The package runs it; here it is only drawn, and it lasts as long as its window. */
-export function LiveCall({ component, data, startCall, screen, onEnd }: {
+export function LiveCall({ component, data, startCall, screen, agents, onEnd }: {
   component: RuntimeComponentDto;
   data: unknown;
   startCall: StartCall;
   screen: Screen;
+  agents: NonNullable<CallScreen["agents"]>;
   onEnd(): void;
 }) {
   const [state, setState] = useState<CallState>({ status: "connecting", lines: [] });
@@ -48,8 +49,8 @@ export function LiveCall({ component, data, startCall, screen, onEnd }: {
   const [isSpeaking, setSpeaking] = useState(false);
   const call = useRef<Call>(undefined);
   // The call outlives many renders, while the apps and their windows change.
-  const latest = useRef({ data, screen, onEnd });
-  latest.current = { data, screen, onEnd };
+  const latest = useRef({ data, screen, agents, onEnd });
+  latest.current = { data, screen, agents, onEnd };
 
   useEffect(() => {
     const find = (title: string) => latest.current.screen.targets.find((target) => target.available && target.title === title);
@@ -67,6 +68,10 @@ export function LiveCall({ component, data, startCall, screen, onEnd }: {
             const target = find(title);
             if (target) latest.current.screen.close(target.id);
             return target !== undefined;
+          },
+          agents: {
+            start: (task) => latest.current.agents.start(task),
+            show: () => latest.current.agents.show(),
           },
         },
         onChange: (next) => {
