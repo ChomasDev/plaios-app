@@ -3,10 +3,10 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 const RELEASE_DISTANCE = 48;
 
 /** Follows new content only while the reader is at the bottom; scrolling up releases the follow. */
-export function useStickToBottom(resetKey: unknown) {
+export function useStickToBottom(resetKey: unknown, active = true) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const stuck = useRef(true);
+  const stuck = useRef(active);
 
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
@@ -20,9 +20,10 @@ export function useStickToBottom(resetKey: unknown) {
   }, []);
 
   useLayoutEffect(() => {
-    stuck.current = true;
+    stuck.current = active;
     const scroller = scrollRef.current;
-    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    if (scroller) scroller.scrollTop = active ? scroller.scrollHeight : 0;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- finishing in view must not move what is being read
   }, [resetKey]);
 
   const onScroll = useCallback(() => {

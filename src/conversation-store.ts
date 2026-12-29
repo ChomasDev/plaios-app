@@ -1,7 +1,9 @@
 import type { Database, DatabaseStructure } from "@plaios/core/domain";
 
-import type { ChatStep, ChatTurnDto, ConversationDto, ConversationStatus, ConversationSummaryDto } from "./types.js";
+import type { ChatStep, ChatTurnDto, ConversationDto, ConversationStatus, ConversationSummaryDto, PastQuestionDto } from "./types.js";
 
+const MAX_PAST_MESSAGES = 400;
+const MAX_QUESTION = 200;
 const ID = /^[\w-]{1,100}$/;
 export const CHAT_NAMESPACE = "plaios-chat";
 
@@ -133,6 +135,28 @@ export class ConversationStore {
         return files.length ? { ...toTurn(message), attachments: files } : toTurn(message);
       }),
     };
+  }
+
+  /** What the owner asked before, newest first and each once, so the composer can finish a sentence. */
+  async questions(): Promise<PastQuestionDto[]> {
+    const db = await this.db();
+    const rows = await db.get<MessageRow>("messages", {
+      orderBy: [{ field: "createdAt", direction: "desc" }],
+      limit: MAX_PAST_MESSAGES,
+    });
+    const questions = new Map<string, PastQuestionDto>();
+
+    for (const { question, createdAt } of rows) {
+      const text = question.trim();
+      // A pasted text or a list is not something to write again.
+      if (!text || text.length > MAX_QUESTION || text.includes("\n")) continue;
+
+      const known = questions.get(text.toLowerCase());
+      if (known) known.at.push(iso(createdAt));
+      else questions.set(text.toLowerCase(), { text, at: [iso(createdAt)] });
+    }
+
+    return [...questions.values()];
   }
 
   /** Adds the turn or replaces the one with the same id. Writes queue up so a turn's saves never interleave. */

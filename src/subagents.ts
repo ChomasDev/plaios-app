@@ -13,7 +13,7 @@ import type {
 } from "@plaios/core/domain";
 
 import { PLAN_ID } from "./plan.js";
-import { clip } from "./web-chat.js";
+import { clip } from "./step-feed.js";
 import type { ChatStep } from "./types.js";
 
 export const SUBAGENTS_ID = "plaios.subagents";
@@ -35,6 +35,8 @@ export interface SubagentHost {
   discovery(): CapabilityCatalog | undefined;
   step(step: ChatStep): void;
   event(event: AgentLoopEvent, parentId: string): void;
+  /** Aborted when the owner stops this one sub-agent; the others go on. */
+  stopSignal?(id: string): AbortSignal | undefined;
 }
 
 const manifest: CapabilityManifest = {
@@ -93,6 +95,8 @@ export class SubagentsCapability implements Capability<SubagentsInput, { reports
     const title = item.title?.trim() || item.task.trim().split("\n")[0]!.slice(0, 60);
     const base: ChatStep = { id, parentId: context.callId, kind: "agent", label: title, status: "running", detail: clip(item.task, 160), input: item.task, startedAt: new Date().toISOString() };
     this.host.step(base);
+    const stop = this.host.stopSignal?.(id);
+    const signals = [context.signal, stop].filter((signal) => signal !== undefined);
     try {
       const tools = await this.host.discovery()?.discover({ text: item.task, limit: MAX_TOOLS }) ?? [];
       const result = await this.depth.run(true, () => loop.run({
@@ -107,14 +111,14 @@ export class SubagentsCapability implements Capability<SubagentsInput, { reports
         // The chat has one checklist and one level of sub-agents.
         capabilityIds: tools.map(({ id: toolId }) => toolId).filter((toolId) => toolId !== SUBAGENTS_ID && toolId !== PLAN_ID),
         stream: false,
-        signal: context.signal,
+        signal: AbortSignal.any(signals),
         onEvent: (event) => this.host.event(event, id),
       }));
       const report = await textOf(result);
       this.host.step({ ...base, status: "done", detail: clip(report, 160), output: report, endedAt: new Date().toISOString() });
       return { title, ok: true, report };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = stop?.aborted ? "Stopped by the user." : error instanceof Error ? error.message : String(error);
       this.host.step({ ...base, status: "failed", detail: message, output: message, endedAt: new Date().toISOString() });
       return { title, ok: false, report: message };
     }

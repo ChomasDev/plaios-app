@@ -1,7 +1,7 @@
-import { ArrowLeft } from "lucide-react";
+import { ChevronLeft } from "lucide-react";
 
 export function BackLink({ href, label }: { href: string; label: string }) {
-  return <a href={href} className="group -ml-3 inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
-    <ArrowLeft className="icon-nudge-left size-4" />{label}
+  return <a href={href} className="-ml-2 flex h-[34px] w-fit items-center gap-1.5 rounded-[9px] pr-2.5 pl-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground">
+    <ChevronLeft className="size-[17px]" />{label}
   </a>;
 }

@@ -2,13 +2,15 @@ import { cn } from "@plaios/microfrontend";
 import { AnimatePresence, motion } from "framer-motion";
 import { useState } from "react";
 
-import { openComponent } from "../../../app/routes.js";
-import { componentHealth, kindLabels } from "../../../shared/health.js";
+import { componentHref, openComponent } from "../../../app/routes.js";
+import { componentHealth, kindLabels, type Health } from "../../../shared/health.js";
 import { kindIcons } from "../../../shared/kind-icons.js";
 import { EASE_OUT } from "../../../shared/motion.js";
 import type { InterfaceKind, RuntimeComponentDto } from "../../../shared/types.js";
-import { StatusDot } from "../../../shared/ui/status-dot.js";
 import { DESCRIPTIONS, EDGES, MESSAGE_PATH, NODES, type DiagramEdge, type DiagramNode } from "./architecture-model.js";
+
+const INTRO = "Un ingresso consegna il messaggio alla memoria, che aggiunge quello che ricorda. L’orchestrazione sceglie gli strumenti e la destinazione, l’agente lavora con il modello, poi le uscite consegnano la risposta e la memoria la conserva. Passa su una parte per sapere cosa fa.";
+const LINK_COLORS: Record<Health, string> = { online: "text-primary", error: "text-destructive", off: "text-muted-foreground" };
 
 /** The live wiring: every kind with what is installed in it; pointing at one lights up who it talks to and why. */
 export function ArchitectureDiagram({ components }: { components: RuntimeComponentDto[] }) {
@@ -71,7 +73,6 @@ function Node({ node, index, components, active, dim, onActivate }: { node: Diag
   const Icon = kindIcons[node.kind];
   const empty = components.length === 0;
   const open = () => { if (components[0]) openComponent(components[0].instanceId); };
-  const iconY = node.y + (node.h - 30) / 2;
   return <motion.g
     role="button"
     tabIndex={0}
@@ -86,54 +87,30 @@ function Node({ node, index, components, active, dim, onActivate }: { node: Diag
     className={cn("cursor-pointer outline-none", empty && "cursor-default")}
   >
     <rect
-      x={node.x} y={node.y} width={node.w} height={node.h} rx="16"
-      strokeWidth={active ? 2 : 1.5}
-      strokeDasharray={empty ? "5 5" : undefined}
-      className={cn("transition-colors duration-300", active ? "fill-primary/10 stroke-primary" : "fill-background stroke-foreground/15")}
+      x={node.x} y={node.y} width={node.w} height={node.h} rx="14"
+      className={cn("stroke-background transition-colors duration-300", active ? "fill-accent" : "fill-muted")}
+      strokeWidth="6"
+      paintOrder="stroke"
     />
-    <rect x={node.x + 12} y={iconY} width="30" height="30" rx="9" className={cn("transition-colors duration-300", active ? "fill-primary" : "fill-primary/12")} />
-    <Icon x={node.x + 19} y={iconY + 7} width={16} height={16} strokeWidth={2} className={cn("transition-colors duration-300", active ? "text-primary-foreground" : "text-primary")} />
-    <text x={node.x + 52} y={node.wide ? node.y + 22 : node.y + 28} className="fill-foreground text-[13px] font-medium">{kindLabels[node.kind]}</text>
-    <text x={node.x + 52} y={node.wide ? node.y + 38 : node.y + 46} className="fill-muted-foreground text-[11px]">{clip(summary(components), node.wide ? 60 : 17)}</text>
+    <Icon x={node.x + 16} y={node.y + (node.h - 20) / 2} width={20} height={20} strokeWidth={1.8} className={empty ? "text-muted-foreground" : "text-primary"} />
+    <text x={node.x + 48} y={node.wide ? node.y + 22 : node.y + 28} className="fill-foreground text-[13px] font-semibold">{kindLabels[node.kind]}</text>
+    <text x={node.x + 48} y={node.wide ? node.y + 38 : node.y + 46} className="fill-muted-foreground text-[11px]">{clip(summary(components), node.wide ? 60 : 17)}</text>
   </motion.g>;
 }
 
 function Explanation({ kind, components }: { kind?: InterfaceKind; components: RuntimeComponentDto[] }) {
-  return <div className="mt-4 min-h-28 rounded-2xl border bg-background/60 p-5">
-    <AnimatePresence mode="wait" initial={false}>
-      <motion.div key={kind ?? "intro"} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.18, ease: EASE_OUT }}>
-        {kind ? <KindDetail kind={kind} components={components} /> : <Intro />}
-      </motion.div>
-    </AnimatePresence>
-  </div>;
-}
-
-function Intro() {
-  return <>
-    <p className="font-medium">One message, start to finish</p>
-    <p className="mt-1 text-sm text-muted-foreground">An input hands the message to memory, which adds what it remembers. The orchestrator picks the tools and the destination, asking the fast model first. The agent loop works it out with the main model and the chosen actions, then the outputs deliver the answer and memory keeps the turn. Point at any part to see what it does.</p>
-  </>;
-}
-
-function KindDetail({ kind, components }: { kind: InterfaceKind; components: RuntimeComponentDto[] }) {
-  const Icon = kindIcons[kind];
-  return <div className="flex items-start gap-4">
-    <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground"><Icon className="size-5" /></span>
-    <div className="min-w-0 flex-1">
-      <p className="font-medium">{kindLabels[kind]}</p>
-      <p className="mt-1 text-sm text-muted-foreground">{DESCRIPTIONS[kind]}</p>
-      <div className="mt-3 flex flex-wrap gap-1.5">
-        {components.length === 0 ? <span className="text-xs text-muted-foreground">Nothing installed here.</span> : null}
-        {components.map((item) => <button key={item.instanceId} type="button" onClick={() => openComponent(item.instanceId)} className="flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors hover:border-foreground/30 hover:bg-muted">
-          <StatusDot health={componentHealth(item)} />{item.id}
-        </button>)}
-      </div>
-    </div>
+  return <div aria-live="polite" className="mt-6 min-h-32">
+    <h2 className="font-[650]">{kind ? kindLabels[kind] : "Il viaggio di un messaggio"}</h2>
+    <p className="mt-1 max-w-[65ch] text-muted-foreground">{kind ? DESCRIPTIONS[kind] : INTRO}</p>
+    {kind && !components.length ? <p className="mt-2 text-sm text-muted-foreground">Qui non c’è niente di installato.</p> : null}
+    {components.length ? <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+      {components.map((item) => <a key={item.instanceId} href={componentHref(item.instanceId)} className={cn("font-[550] hover:underline hover:underline-offset-[3px]", LINK_COLORS[componentHealth(item)])}>{item.id}</a>)}
+    </p> : null}
   </div>;
 }
 
 function summary(components: RuntimeComponentDto[]): string {
-  if (components.length === 0) return "not installed";
+  if (!components.length) return "nessuno";
   if (components.length === 1) return components[0]!.id;
   return `${components[0]!.id} +${components.length - 1}`;
 }

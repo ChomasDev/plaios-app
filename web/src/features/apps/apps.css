@@ -1,0 +1,28 @@
+/* An app draws its own title and its own margins. The page around it already has margins, a window already has the title. */
+.app-body [data-slot="frame"] {
+  padding: 14px 0 0;
+}
+.framed [data-slot="frame"] {
+  padding-top: 0;
+}
+.framed [data-slot="frame-header"] > :first-child,
+.framed [data-slot="frame-header"]:not(:has(> :nth-child(2))) {
+  display: none;
+}
+
+.menu {
+  border-color: color-mix(in srgb, var(--foreground) 14%, transparent);
+  box-shadow: 0 18px 50px -12px rgb(0 0 0 / 0.32);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .menu {
+    transform-origin: 100% 0;
+    animation: menu-in 0.16s ease-out;
+  }
+}
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}

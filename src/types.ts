@@ -127,6 +127,8 @@ export interface RuntimeComponentDto {
   id: string;
   packageId: string;
   packageName: string;
+  /** The package's name for people, from its manifest. */
+  title: string;
   version: string;
   description?: string;
   config: Record<string, unknown>;
@@ -136,6 +138,7 @@ export interface RuntimeComponentDto {
   chatComponents?: readonly OpenUIComponentSpec[];
   webPort?: number;
   webPortError?: string;
+  /** It has something for the home or the canvas, so it counts as an app of the owner. */
   contributesToMain?: boolean;
   /** Message channel for input/output components, read from the running instance. */
   channel?: string;
@@ -218,6 +221,9 @@ export interface ConversationSummaryDto {
   status: ConversationStatus | null;
 }
 export interface ConversationDto extends Omit<ConversationSummaryDto, "turnCount" | "status"> { turns: ChatTurnDto[] }
+
+/** A question asked in the web chat, with every time it was asked. */
+export interface PastQuestionDto { text: string; at: string[] }
 
 export interface PlanItem { text: string; status: "pending" | "in_progress" | "done" }
 

@@ -24,6 +24,9 @@ export class TurnScope {
   readonly tools: TurnTrace["tools"][number][] = [];
   readonly origin: InputMessage;
   readonly directReads = new Set<string>();
+  /** Aborted when the owner stops this turn from the UI. */
+  readonly stop = new AbortController();
+  answer?: string;
   finished = false;
   private readonly unreported = new Set<{ model: string }>();
   private readonly models = new Map<string, TurnModelUsage>();

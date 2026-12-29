@@ -63,7 +63,7 @@ test("the editor keeps secret fields empty even with old values and JSON hints",
 
   assert.match(page, /type="password"[^>]+value=""/);
   assert.match(page, /type="number"[^>]+value="5"/);
-  assert.match(page, /conservare le credenziali salvate/);
+  assert.match(page, /Le credenziali salvate restano/);
   assert.match(page, /<fieldset disabled/);
   assert.match(page, /Sola lettura/);
   assert.doesNotMatch(page, /hidden-|<textarea|>Show</);

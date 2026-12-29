@@ -14,30 +14,41 @@ Registry-backed installations use `plaios start`. The host resolves the runtime 
 
 The default URL is `http://127.0.0.1:3100/`. Main exposes private chat, settings, management bridges and logs. See [Main access](ADMIN-ACCESS.md) for loopback, trusted forwarding, Basic and bearer authentication, proxy origins and Desktop. The host evaluates `PLAIOS_ADMIN_TOKEN` and `PLAIOS_ADMIN_ORIGIN` in the process environment **before** it loads any plugin. Identity for private summaries and actions comes from `AGENT_OS_USER_ID`.
 
-## Main, standalone pages and Canvas
+## Home, apps and Canvas
 
 | Route | Purpose |
 | --- | --- |
-| `/#main` | Owner summaries, search, favorites, alerts and component navigation |
-| `/#main/input%3Amissions` | One instance in Main |
+| `/#main` | The home: agents at work, what is left to the owner, news and the composer |
+| `/#agent/<conversation>` | One agent, with its activity and log. `/#agent/<conversation>/<agent>` opens a sub-agent |
+| `/#main/input%3Amissions` | One app inside PLAIOS |
+| `/#components`, `/#store`, `/#settings` | The three parts of the settings: components, plugins and the system |
 | `/#component/input%3Amissions` | Settings and an optional loopback listener for the instance |
+| `/#cameras/<instance>/<name>` | The cameras of a Home Assistant instance, optionally filtered |
 | `/#plugin/input%3Amissions` | One standalone page with the same authority as Main |
-| `/#voce` | Voice and text launcher for installed plugin pages, camera snapshots and chat cards |
+| `/#voce` | The home with the voice window open |
 | `/#canvas` | Time-sensitive suggestions and the selected scene |
 | `/#chat` | Web conversation, tool progress, plans and cards |
+| `/#history` | Past conversations |
 
 A component may declare a unique `webPort` **alongside** its `instanceId`. A listener on `127.0.0.1` embeds the existing standalone page or redirects to it. Its `/health` route checks the listener. It does not expose a second API. Main can assign, change or remove these ports at runtime. A conflict during an edit leaves the previous binding in place. The optional display receiver has its own protocol and credentials.
 
+`GET /api/home` returns what the components put on the home. `POST /api/home/settle` ticks or answers an item. `GET /api/agents` lists the agents at work and the last 40 that finished since the host started. `GET /api/agents/item` reads one with its steps and `POST /api/agents/stop` stops it, or one of its sub-agents.
+
 `GET /api/main` defaults to Italian. Pass `?locale=en` for the base labels. Main coalesces duplicate reads, uses six workers, caps each summary at 1.5 seconds and shows a fallback for invalid or slow contributors. A directory consumer receives a read-only summary view, never another component’s bridge. The host omits the caller and rejects recursive aggregation. Summaries, Canvas and management data have separate loading paths.
+
+## Windows
+
+**App** in the header, or ⌘K, lists the installed apps. An app opens in a window over the page. Drag it by its title, resize it from the corner, or use the arrow keys on the title and Shift with the arrows to resize. **Apri in una finestra** moves it into a real browser window. The sub-agents of a chat and the voice call work the same way and stay in front of the apps. Their content moves without starting again, so a call goes on. Closing the browser window brings it back to the page. Each window remembers its place. On a phone an app takes the whole page.
 
 ## Voce
 
-Open **Voce** in Main, or visit [the local voice view](http://127.0.0.1:3100/#voce) on the default port. The compass lists installed pages. Type or dictate the name you see in Main, for example “Apri Creator Studio”. PLAIOS resolves each page by instance ID and loads it in a same-origin frame with Main’s session. Closing the frame or switching to another plugin unloads the page. Save edits in the plugin first. Opening the microphone, consulting a reply or resizing the page keeps the editor mounted.
+The button in the corner opens the voice on every page. `/#voce` opens it with the home.
 
-- **Creator Studio** uses its existing database and the owner configured through `AGENT_OS_USER_ID`. A saved draft belongs to that owner.
-- **“Mostra le telecamere”** reads the camera inventory from the enabled `@plaios/action-home-assistant` instance. Both `home-assistant.action` and `home-assistant.jev` expose this view. Configure `HOME_ASSISTANT_URL` and `HOME_ASSISTANT_TOKEN` through the plugin and include `camera` in `entityDomains`. The workspace example leaves Home Assistant disabled. Voce asks which instance to use if several are active. Visible images refresh every eight seconds. Select a camera or say “Mostra la telecamera dell’ingresso” to open a larger still, then “Torna alla griglia”.
-- **“Ingrandisci”**, **“Riduci”** and **“Chiudi”** control the window. Press Ctrl+K or ⌘K to focus the composer. Free-form requests go to the current web chat and its configured agent, tools and approvals. Reopening a recent answer does not submit the request again.
-- **Solo blob** uses a local level meter. **Parla e trascrivi** sends the final transcript as a command. The browser may use a remote speech service for transcription. The microphone requires a secure context such as localhost or HTTPS and the browser’s permission. Text input works independently.
+- With `@plaios/voice-live` configured it is a real conversation. The package exports `startCall` and the host draws the window. The voice can open and close apps next to it.
+- Without it, the browser writes down one sentence. “Apri Creator Studio”, “Mostra le telecamere”, “Mostra la telecamera dell’ingresso”, “Ingrandisci”, “Riduci” and “Chiudi” act on the windows. Anything else goes to an agent. The browser may use a remote speech service.
+- The cameras come from an enabled `@plaios/action-home-assistant` instance with `camera` in `entityDomains`. Visible images refresh every eight seconds.
+
+The microphone needs localhost or HTTPS and the browser’s permission.
 
 ## Composition and failure handling
 

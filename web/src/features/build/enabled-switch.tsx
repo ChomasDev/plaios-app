@@ -1,41 +1,32 @@
+import { Switch, cn } from "@plaios/microfrontend";
+
 import { postJson, useRuntimeMutation } from "../../shared/api.js";
 import { componentIssue } from "../../shared/health.js";
 import { CORE_KINDS, type RuntimeComponentDto } from "../../shared/types.js";
-import { Switch } from "../../shared/ui/switch.js";
 
-interface Change {
-  instanceId: string;
-  enabled: boolean;
-}
+interface Change { instanceId: string; enabled: boolean }
 
-/** A rejected change leaves the switch on the state last reported by the host. */
-export function EnabledSwitch({ component }: { component: RuntimeComponentDto }) {
+/** Turns a component on or off. A rejected change goes back to what the host reports, and says why. */
+export function EnabledSwitch({ component, name = component.instanceId, className }: { component: RuntimeComponentDto; name?: string; className?: string }) {
   const toggle = useRuntimeMutation((change: Change) => postJson("/api/settings/component", change));
-  const { instanceId } = component;
-  const current = toggle.variables?.instanceId === instanceId;
-  const pending = current && toggle.isPending;
+  const { instanceId, kind } = component;
+  const pending = toggle.isPending;
   const enabled = pending ? toggle.variables.enabled : component.enabled !== false;
-  const core = CORE_KINDS.includes(component.kind);
-  const label = "Attivazione di " + instanceId + (core ? ". La modifica ricarica tutti i componenti." : "");
+  const label = `Attivazione di ${name}${CORE_KINDS.includes(kind) ? ". La modifica ricarica tutti i componenti" : ""}`;
 
-  return <div data-enabled-control="" className="grid min-w-0 justify-items-end gap-1">
-    <span
-      className="relative grid size-11 shrink-0 place-items-center [&>button]:after:absolute [&>button]:after:inset-0"
-      title={label}
-      aria-busy={pending}
-    >
+  return <div data-enabled-control="" className={cn("flex flex-wrap items-center justify-end gap-x-3", className)}>
+    <span title={label} aria-busy={pending} className="relative grid size-11 shrink-0 place-items-center">
       <Switch
         checked={enabled}
-        label={label}
+        aria-label={label}
         disabled={pending}
         onChange={(next) => toggle.mutate({ instanceId, enabled: next })}
+        className="after:absolute after:-inset-2.5"
       />
     </span>
-    {current && toggle.error ? (
-      <span role="alert" className="col-span-full max-w-[min(16rem,42vw)] text-left text-xs leading-5 text-destructive [overflow-wrap:anywhere]">
-        {toggle.variables.enabled ? "Attivazione non riuscita." : "Disattivazione non riuscita."}{" "}
-        {componentIssue(toggle.error.message, component.kind === "input" && !toggle.variables.enabled)}
-      </span>
-    ) : null}
+    {toggle.error ? <p role="alert" className="max-w-[44ch] text-sm [overflow-wrap:anywhere] text-destructive">
+      {toggle.variables.enabled ? "Attivazione non riuscita." : "Disattivazione non riuscita."}{" "}
+      {componentIssue(toggle.error.message, kind === "input" && !toggle.variables.enabled)}
+    </p> : null}
   </div>;
 }

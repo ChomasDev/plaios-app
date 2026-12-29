@@ -1,38 +1,46 @@
-/** Private Main snapshots. Timestamps are ISO UTC and all displayed text is plain text. */
+import type { ChatStep } from "./types.js";
+
+/** What the agents are doing, on every channel. Timestamps are ISO UTC and all text is plain text. */
 export interface AgentActivityDto {
+  /** Newest first. */
   runs: AgentGroupDto[];
 }
 
-export interface AgentGroupDto {
+/** `stopped` means the owner ended it; `failed` that it broke. */
+export type AgentStatus = "running" | "done" | "failed" | "stopped";
+
+/** The action in progress, or the last one of a finished agent. */
+export type AgentDoing = Pick<ChatStep, "kind" | "label" | "detail" | "status">;
+
+interface AgentDto {
   id: string;
   title: string;
-  channel: string;
+  status: AgentStatus;
   startedAt: string;
   endedAt?: string;
-  /** The parent can still be writing its final answer after every child has finished. */
-  status: "running" | "done" | "failed" | "interrupted";
-  agents: LiveAgentDto[];
+  toolCalls: number;
+  doing?: AgentDoing;
 }
 
-export interface LiveAgentDto {
-  id: string;
-  title: string;
-  status: "running" | "stopping" | "stopped" | "done" | "failed" | "interrupted";
-  startedAt: string;
-  endedAt?: string;
-  report?: string;
-  toolCalls: number;
-  operations: AgentOperationDto[];
+/** One request being worked on, with the sub-agents it started. */
+export interface AgentGroupDto extends AgentDto {
+  channel: string;
+  /** The web conversation it belongs to, when it started there. */
+  sessionId?: string;
+  /** Written by someone who is not the owner. */
+  guest?: true;
+  plan?: { done: number; total: number };
+  agents: AgentDto[];
+}
+
+/** The same request with everything needed to follow it. */
+export interface AgentDetailDto extends AgentGroupDto {
+  question: string;
+  answer?: string;
+  error?: string;
+  steps: ChatStep[];
+  model?: string;
   inputTokens?: number;
   outputTokens?: number;
   estimatedTokens?: boolean;
-  /** Incremental usage summed over this agent only. Omitted while pricing is incomplete. */
-  estimatedCostUsd?: number;
-}
-
-export interface AgentOperationDto {
-  label: string;
-  status: "running" | "done" | "failed" | "interrupted";
-  startedAt: string;
-  endedAt?: string;
 }

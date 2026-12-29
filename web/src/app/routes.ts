@@ -1,48 +1,68 @@
 import { useEffect, useState } from "react";
 
-export type View = "main" | "voce" | "plugin" | "canvas" | "history" | "chat" | "components" | "store" | "settings";
-export type Pane = "history" | "chat" | "manage";
-export interface Route { view: View; selectedId?: string; query?: string; packageName?: string }
+export type View = "main" | "agent" | "chat" | "voce" | "plugin" | "cameras" | "canvas" | "history" | "components" | "store" | "settings";
+export interface Route { view: View; selectedId?: string; agentId?: string; query?: string; packageName?: string }
 
 const VIEWS: readonly View[] = ["main", "voce", "canvas", "history", "chat", "components", "store", "settings"];
 
 export function parseHash(hash = location.hash): Route {
+  const [head = "", ...rest] = hash.replace(/^#/, "").split("/");
   let value: string;
   try {
-    value = decodeURIComponent(hash.replace(/^#/, ""));
+    value = decodeURIComponent(rest.join("/"));
   } catch {
     return { view: "main" };
   }
 
-  if (value.startsWith("plugin/")) return { view: "plugin", selectedId: value.slice(7) };
-  if (value.startsWith("main/")) return { view: "main", selectedId: value.slice(5) };
-  if (value.startsWith("component/")) return { view: "components", selectedId: value.slice("component/".length).split("?")[0] };
-  if (value.startsWith("package/")) return { view: "store", packageName: value.slice("package/".length) };
-  if (value.startsWith("store/")) return { view: "store", query: value.slice("store/".length) };
-  if (VIEWS.includes(value as View)) return { view: value as View };
-  return { view: "main" };
-}
+  switch (rest.length ? head : "") {
+    case "agent": {
+      const [selectedId, agentId] = rest.map(decodeURIComponent);
+      return { view: "agent", selectedId, agentId };
+    }
+    case "main": return { view: "main", selectedId: value };
+    case "cameras": {
+      const [selectedId, query] = rest.map(decodeURIComponent);
+      return { view: "cameras", selectedId, query };
+    }
+    case "plugin": return { view: "plugin", selectedId: value };
+    case "component": return { view: "components", selectedId: value.split("?")[0] };
+    case "package": return { view: "store", packageName: value };
+    case "store": return { view: "store", query: value };
+  }
 
-export function paneOf(view: View): Pane {
-  if (view === "canvas" || view === "main" || view === "voce" || view === "plugin") return "chat";
-  if (view === "history" || view === "chat") return view;
-  return "manage";
+  return { view: VIEWS.includes(head as View) ? head as View : "main" };
 }
 
 export function navigate(view: View): void {
   location.hash = view;
 }
 
+export const homeHref = "#main";
+
+/** One agent at work; `agentId` is one of the sub-agents it started. */
+export function agentHref(id: string, agentId?: string): string {
+  return ["#agent", id, ...(agentId ? [agentId] : [])].map((part, index) => index ? encodeURIComponent(part) : part).join("/");
+}
+
+export function componentHref(instanceId: string): string {
+  return `#component/${encodeURIComponent(instanceId)}`;
+}
+
 export function openComponent(instanceId: string): void {
-  location.hash = `component/${encodeURIComponent(instanceId)}`;
+  location.hash = componentHref(instanceId);
 }
 
 export function mainHref(instanceId: string): string {
-  return "#main/" + encodeURIComponent(instanceId);
+  return `#main/${encodeURIComponent(instanceId)}`;
 }
 
 export function standaloneHref(instanceId: string): string {
-  return "#plugin/" + encodeURIComponent(instanceId);
+  return `#plugin/${encodeURIComponent(instanceId)}`;
+}
+
+/** The cameras of one integration; `about` is a camera or a place. */
+export function camerasHref(instanceId: string, about = ""): string {
+  return `#cameras/${encodeURIComponent(instanceId)}/${encodeURIComponent(about)}`;
 }
 
 export function packageHref(name: string): string {

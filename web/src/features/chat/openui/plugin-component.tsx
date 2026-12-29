@@ -2,7 +2,7 @@ import type { OpenUIComponentModule } from "@plaios/microfrontend";
 import { useQuery } from "@tanstack/react-query";
 import { memo } from "react";
 
-import { openComponent } from "../../../app/routes.js";
+import { mainHref } from "../../../app/routes.js";
 import type { RuntimeComponentDto } from "../../../shared/types.js";
 import { toInstance } from "../../surface/instance.js";
 import { SurfaceBoundary } from "../../surface/surface-boundary.js";
@@ -39,10 +39,14 @@ function Renderer({ component, name, args }: PluginComponentProps) {
   const styled = useComponentStyles(component.web?.styleUrl);
 
   if (renderer.isError || data.isError) {
-    return <button className="underline" onClick={() => openComponent(component.instanceId)}>Apri {name}</button>;
+    return <a href={mainHref(component.instanceId)} className="font-[550] text-primary hover:underline">Apri {name}</a>;
   }
   if (!styled || !renderer.data || (component.hasDataBridge && data.isPending)) return null;
 
   const Render = renderer.data.component;
-  return <div className="my-2"><Render component={toInstance(component)} data={data.data} args={args} onOpen={openComponent} /></div>;
+  return <div className="my-2"><Render component={toInstance(component)} data={data.data} args={args} onOpen={openApp} /></div>;
+}
+
+function openApp(instanceId: string) {
+  location.hash = mainHref(instanceId);
 }

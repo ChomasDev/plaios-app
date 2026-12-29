@@ -2,21 +2,40 @@ import { useEffect, useState } from "react";
 
 const KEY = "agent-os-theme";
 
-export function useTheme(forceDark = false) {
-  const [dark, setDark] = useState(() => {
-    try { return localStorage.getItem(KEY) === "dark"; }
-    catch { return false; }
-  });
+export interface Theme { dark: boolean; setDark(dark: boolean): void }
+
+/** The owner's choice, shared by every page and window that is open. */
+export function useTheme(): Theme {
+  const [dark, setDark] = useState(read);
+
   useEffect(() => {
     const root = document.documentElement;
-    const active = forceDark || dark;
-    root.classList.toggle("dark", active);
+    root.classList.toggle("dark", dark);
     // OpenUI follows the OS theme unless told otherwise; keep it in step with ours.
-    root.dataset.openuiTheme = active ? "dark" : "light";
-    // The voice stage has its own palette. Leave the owner's Main preference untouched.
-    if (forceDark) return;
-    try { localStorage.setItem(KEY, dark ? "dark" : "light"); }
-    catch { /* Embedded browsers can disable storage. */ }
-  }, [dark, forceDark]);
+    root.dataset.openuiTheme = dark ? "dark" : "light";
+    try {
+      localStorage.setItem(KEY, dark ? "dark" : "light");
+    } catch {
+      // Embedded browsers can disable storage.
+    }
+  }, [dark]);
+
+  useEffect(() => {
+    const onStorage = ({ key }: StorageEvent) => {
+      if (key === KEY) setDark(read());
+    };
+    window.addEventListener("storage", onStorage);
+
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
   return { dark, setDark };
+}
+
+function read(): boolean {
+  try {
+    return localStorage.getItem(KEY) === "dark";
+  } catch {
+    return false;
+  }
 }

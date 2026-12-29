@@ -99,7 +99,7 @@ async function read({ instanceId, contributor }: Source, context: CanvasContext)
 }
 
 /** One unavailable or uncooperative component must not block other cards. */
-async function bounded<T>(context: CanvasContext, work: (context: CanvasContext) => Promise<T>): Promise<T | undefined> {
+export async function bounded<C extends CanvasContext, T>(context: C, work: (context: C) => Promise<T>): Promise<T | undefined> {
   const controller = new AbortController();
   const signal = context.signal ? AbortSignal.any([controller.signal, context.signal]) : controller.signal;
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -109,7 +109,7 @@ async function bounded<T>(context: CanvasContext, work: (context: CanvasContext)
     const cancelled = new Promise<undefined>((resolve) => {
       signal.addEventListener("abort", () => resolve(undefined), { once: true });
     });
-    return await Promise.race([work({ userId: context.userId, signal }), cancelled]);
+    return await Promise.race([work({ ...context, signal }), cancelled]);
   } catch {
     return undefined;
   } finally {

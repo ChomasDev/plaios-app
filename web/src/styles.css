@@ -1,18 +1,12 @@
 @import "@plaios/microfrontend/styles.css";
-@import "@fontsource-variable/noto-sans";
+@import "@fontsource-variable/schibsted-grotesk";
 @import "@openuidev/react-ui/index.css";
+@import "./shared/ui/avatar.css";
+@import "./features/agents/agents.css";
+@import "./features/apps/apps.css";
+@import "./features/windows/windows.css";
 
 @source ".";
-
-@theme inline {
-  --font-sans: "Noto Sans Variable", ui-sans-serif, system-ui, sans-serif;
-}
-
-/* Plugin stylesheets re-import the shared globals and would reset these after us; the doubled selector keeps the host's values. */
-html:root {
-  --font-sans: "Noto Sans Variable", ui-sans-serif, system-ui, sans-serif;
-  --radius: 0.75rem;
-}
 
 html,
 body {
@@ -22,50 +16,10 @@ body {
   @apply bg-background text-foreground antialiased;
 }
 
-/* The theme toggle drives the reveal itself (a growing circle), so the default crossfade is off. */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation: none;
-  mix-blend-mode: normal;
-}
-
-.field {
-  @apply min-w-0 flex-1 rounded-full border bg-transparent px-4 py-1.5 text-sm outline-none focus:border-foreground/40;
-}
-
 /* Each top-level OpenUI component rises in as its statement completes while the answer streams. */
 .openui-answer > div > div > div > * {
   animation: agent-os-rise 0.45s cubic-bezier(0.32, 0.72, 0, 1) both;
 }
-
-/*
- * Icon micro-animations: an icon plays when its `.group` parent is hovered or keyboard-focused.
- * Loops (nudges) run only while hovered; one-shots (rewind, gear, grid) replay on each hover.
- */
-@media (prefers-reduced-motion: no-preference) {
-  :is(.group:hover, .group:focus-visible, .group:focus-within) :is(.icon-rewind) { animation: icon-rewind 0.7s cubic-bezier(0.22, 1, 0.36, 1); }
-  :is(.group:hover, .group:focus-visible) .icon-grid { animation: icon-grid 0.5s cubic-bezier(0.22, 1, 0.36, 1); }
-  :is(.group:hover, .group:focus-visible) .icon-gear { animation: icon-gear 0.8s cubic-bezier(0.22, 1, 0.36, 1); }
-  :is(.group:hover, .group:focus-visible) .icon-bounce { animation: icon-bounce 0.55s cubic-bezier(0.22, 1, 0.36, 1); }
-  :is(.group:hover, .group:focus-visible) .icon-wiggle,
-  .group:focus-within .icon-wiggle { animation: icon-wiggle 0.5s ease-in-out; }
-  :is(.group:hover, .group:focus-visible) .icon-nudge-left { animation: icon-nudge-left 0.9s ease-in-out infinite; }
-  :is(.group:hover, .group:focus-visible) .icon-nudge-up { animation: icon-nudge-up 0.9s ease-in-out infinite; }
-  :is(.group:hover, .group:focus-visible) .icon-nudge-out { animation: icon-nudge-out 0.9s ease-in-out infinite; }
-  .icon-turn { transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1); }
-  :is(.group:hover, .group:focus-visible) .icon-turn { transform: rotate(90deg); }
-  .icon-tilt { transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1); }
-  :is(.group:hover, .group:focus-visible) .icon-tilt { transform: rotate(-8deg) scale(1.06); }
-}
-
-@keyframes icon-rewind { from { transform: rotate(0); } to { transform: rotate(-360deg); } }
-@keyframes icon-grid { 0% { transform: rotate(0) scale(1); } 50% { transform: rotate(45deg) scale(0.8); } 100% { transform: rotate(90deg) scale(1); } }
-@keyframes icon-gear { from { transform: rotate(0); } to { transform: rotate(180deg); } }
-@keyframes icon-bounce { 0%, 100% { transform: translateY(0) scale(1); } 40% { transform: translateY(-3px) scale(1.08); } 70% { transform: translateY(1px) scale(0.96); } }
-@keyframes icon-wiggle { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-14deg); } 50% { transform: rotate(10deg); } 75% { transform: rotate(-5deg); } }
-@keyframes icon-nudge-left { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(-3px); } }
-@keyframes icon-nudge-up { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
-@keyframes icon-nudge-out { 0%, 100% { transform: translate(0, 0); } 50% { transform: translate(2px, -2px); } }
 
 /* Architecture diagram: dashes drift along each connection in its direction; pulses ride the message path. */
 @media (prefers-reduced-motion: no-preference) {

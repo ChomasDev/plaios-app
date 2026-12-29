@@ -8,11 +8,11 @@ import { GenerativeAnswer } from "./openui/generative-answer.js";
 import { ThinkingDots } from "./thinking-dots.js";
 import { WorkLog } from "./work-log.js";
 
-interface AnswerProps { turn: Turn; components: RuntimeComponentDto[]; onAsk(text: string): void }
+interface AnswerProps { turn: Turn; components: RuntimeComponentDto[]; onAsk(text: string): void; keepOpen?: boolean }
 
-export function AssistantAnswer({ turn, components, onAsk }: AnswerProps) {
+export function AssistantAnswer({ turn, components, onAsk, keepOpen }: AnswerProps) {
   return <div className="space-y-5">
-    {turn.steps?.length ? <WorkLog steps={turn.steps} streaming={turn.streaming === true} startedAt={turn.id} endedAt={turn.endedAt} /> : null}
+    {turn.steps?.length ? <WorkLog steps={turn.steps} streaming={turn.streaming === true} startedAt={turn.id} endedAt={turn.endedAt} keepOpen={keepOpen} /> : null}
     <div className="text-[15px] leading-7">
       {/* Keyed by phase: the dots vanish and the answer fades in, without a crossfade that shifts layout. */}
       <motion.div key={phaseOf(turn)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.25 }}>

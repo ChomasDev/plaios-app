@@ -1,28 +1,25 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect } from "react";
 
 import type { ChatAttachmentDto } from "../../shared/types.js";
-import { settled, type Conversations } from "../conversations/use-conversations.js";
+import { settled, type Conversations, type Turn } from "../conversations/use-conversations.js";
 import { resumeAnswer, streamAnswer } from "./stream-answer.js";
 
-export function useSend({ currentId, conversations, addTurn, patchTurn, refresh, followed }: Conversations) {
-  const [busy, setBusy] = useState(false);
-  const send = useCallback(async (question: string, attachments: ChatAttachmentDto[] = []) => {
+/** Sends a message to a conversation and follows its answer. Several conversations can answer at once. */
+export function useSend({ conversations, addTurn, patchTurn, refresh, followed }: Conversations) {
+  const send = useCallback(async (conversationId: string, question: string, attachments: ChatAttachmentDto[] = []) => {
     const id = Date.now();
     followed.current.add(id);
-    const conversationId = currentId;
-    const patch = (fields: Parameters<typeof patchTurn>[2]) => patchTurn(conversationId, id, fields);
-    setBusy(true);
+    const patch = (fields: Partial<Turn>) => patchTurn(conversationId, id, fields);
     addTurn(conversationId, { id, question, ...(attachments.length ? { attachments } : {}), components: [], streaming: true });
     try {
       await streamAnswer(question, conversationId, id, patch, attachments);
     } catch (error) {
-      patch({ error: error instanceof Error ? error.message : String(error), streaming: false, endedAt: new Date().toISOString() });
+      patch({ error: messageOf(error), streaming: false, endedAt: new Date().toISOString() });
     } finally {
-      setBusy(false);
-      // The server decides the sidebar status (answered, or waiting for the user).
+      // The server decides the conversation's status (answered, or waiting for the user).
       void refresh().catch(() => undefined);
     }
-  }, [currentId, addTurn, patchTurn, refresh, followed]);
+  }, [addTurn, patchTurn, refresh, followed]);
 
   // Turns still streaming when the page was closed, or started in another browser, keep running on the server: follow them.
   useEffect(() => {
@@ -30,13 +27,17 @@ export function useSend({ currentId, conversations, addTurn, patchTurn, refresh,
       for (const turn of conversation.turns) {
         if (!turn.streaming || followed.current.has(turn.id)) continue;
         followed.current.add(turn.id);
-        const patch = (fields: Parameters<typeof patchTurn>[2]) => patchTurn(conversation.id, turn.id, fields);
+        const patch = (fields: Partial<Turn>) => patchTurn(conversation.id, turn.id, fields);
         resumeAnswer(turn.id, patch)
           .then((found) => { if (!found) patch(settled(turn)); })
-          .catch((error: unknown) => patch({ error: error instanceof Error ? error.message : String(error), streaming: false }));
+          .catch((error: unknown) => patch({ error: messageOf(error), streaming: false }));
       }
     }
   }, [conversations, patchTurn, followed]);
 
-  return { busy, send };
+  return send;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

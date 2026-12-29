@@ -8,6 +8,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import type { HomeAnswer } from "@plaios/core/domain";
 import { createServer, type Plugin, type ViteDevServer } from "vite";
 
 import { attachmentIssue, maxAttachments } from "./attachment-limits.js";
@@ -228,6 +229,28 @@ function runtimeApi(
           if (request.method === "GET" && url.pathname === "/api/main") {
             return json(response, 200, await runtime.summaries(url.searchParams.get("locale") ?? "it"));
           }
+          if (request.method === "GET" && url.pathname === "/api/home") {
+            return json(response, 200, await runtime.homeItems(url.searchParams.get("locale") ?? "it"));
+          }
+          if (request.method === "POST" && url.pathname === "/api/home/settle") {
+            const settled = await runtime.settleHomeItem(await bodyJson(request) as HomeAnswer);
+            return json(response, 200, { settled });
+          }
+          if (request.method === "GET" && url.pathname === "/api/agents") {
+            return json(response, 200, runtime.activity.snapshot());
+          }
+          if (request.method === "GET" && url.pathname === "/api/agents/item") {
+            const agent = runtime.activity.detail(url.searchParams.get("id") ?? "");
+            return agent ? json(response, 200, agent) : json(response, 404, { error: "Questo agente non è più in memoria." });
+          }
+          if (request.method === "POST" && url.pathname === "/api/agents/stop") {
+            const body = await bodyJson(request) as { id?: unknown; agentId?: unknown };
+            if (typeof body?.id !== "string" || (body.agentId !== undefined && typeof body.agentId !== "string")) {
+              return json(response, 400, { error: "Richiesta non valida." });
+            }
+
+            return json(response, 200, { stopped: runtime.activity.stop(body.id, body.agentId) });
+          }
           if (request.method === "GET" && url.pathname === "/api/canvas") {
             return json(response, 200, await runtime.canvasSuggestions());
           }
@@ -348,6 +371,9 @@ function runtimeApi(
           }
           if (request.method === "GET" && url.pathname === "/api/conversations") {
             return json(response, 200, await conversations.list());
+          }
+          if (request.method === "GET" && url.pathname === "/api/conversations/questions") {
+            return json(response, 200, await conversations.questions());
           }
           if (request.method === "GET" && url.pathname === "/api/conversations/item") {
             const conversation = await conversations.get(url.searchParams.get("id") ?? "");

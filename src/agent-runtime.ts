@@ -22,6 +22,7 @@ import { SUBAGENTS_ID } from "./subagents.js";
 import type { AgentRunDto } from "./types.js";
 
 const INPUT_RESTART_DELAY_MS = 1_000;
+const STOPPED = "Fermato.";
 
 export interface AgentRuntimeOptions {
   inputs: readonly InputInterface[];
@@ -33,7 +34,8 @@ export interface AgentRuntimeOptions {
   events?: EventBus;
   contextProviders?: readonly ContextProvider[];
   stream?: boolean;
-  onRun?: (run: AgentRunDto) => void;
+  onTurn?: (turn: TurnScope) => void;
+  onRun?: (run: AgentRunDto, turn: TurnScope) => void;
   onEvent?: AgentLoopEventHandler;
 }
 
@@ -114,21 +116,25 @@ export class AgentRuntime {
 
   private async handleNow(message: InputMessage, history: ConversationHistory, turn: TurnScope): Promise<void> {
     const { run } = turn;
+    this.options.onTurn?.(turn);
 
     try {
       await this.process(message, history, turn);
-    } catch (error) {
+    } catch (cause) {
+      // Whatever the model or a tool threw when it was interrupted, the owner asked for it.
+      const error = turn.stop.signal.aborted ? new Error(STOPPED, { cause }) : cause;
       run.ok = false;
       run.error = error instanceof Error ? error.message : String(error);
       throw error;
     } finally {
       turn.complete(this.options.events);
-      this.options.onRun?.(run);
+      this.options.onRun?.(run, turn);
     }
   }
 
   private async process(message: InputMessage, history: ConversationHistory, turn: TurnScope): Promise<void> {
     const { run } = turn;
+    const signal = this.signalFor(turn);
     const owner = Boolean(this.options.ownerId && message.userId === this.options.ownerId
       && !message.guest && !message.metadata?.guest);
 
@@ -167,7 +173,7 @@ export class AgentRuntime {
     const targets = outputs.map(({ channel, description }) => Object.freeze({ channel, description }));
     const routedAt = Date.now();
     const decision = await this.options.orchestrator.orchestrate(contextualized, targets, {
-      signal: this.shutdown.signal,
+      signal,
       onEvent: this.options.onEvent,
     });
 
@@ -201,7 +207,7 @@ export class AgentRuntime {
         stream: this.options.stream ?? true,
         bypassModel: decision.bypassModel,
         modelTier: decision.modelTier,
-        signal: this.shutdown.signal,
+        signal,
         onUsage: turn.usage,
         onEvent: this.options.onEvent,
       });
@@ -216,7 +222,8 @@ export class AgentRuntime {
       output,
       ...additional.filter(({ route }) => route.content === "response").map(({ destination }) => destination),
     ];
-    const text = await deliverResponse(response, responseOutputs, turn.firstToken);
+    const text = await deliverResponse(response, responseOutputs, turn.firstToken, turn.stop.signal);
+    turn.answer = text;
     await history.rememberAssistant(message, text);
 
     if (decision.deferMemoryProposal && this.options.orchestrator.proposeMemory) {
@@ -246,6 +253,7 @@ export class AgentRuntime {
    */
   private async processGuest(message: InputMessage, history: ConversationHistory, turn: TurnScope): Promise<void> {
     const { run } = turn;
+    const signal = this.signalFor(turn);
     const output = this.options.outputs.find(({ channel, companion }) => !companion && channel === message.channel);
     if (!output) throw new Error(`Guest message from "${message.channel}" has no output on the same channel`);
     const contextualized = await history.contextualize(message);
@@ -260,11 +268,16 @@ export class AgentRuntime {
       stream: this.options.stream ?? true,
       bypassModel: false,
       onUsage: turn.usage,
-      signal: this.shutdown.signal,
+      signal,
       onEvent: this.options.onEvent,
     });
-    const text = await deliverResponse(response, [output], turn.firstToken);
+    const text = await deliverResponse(response, [output], turn.firstToken, turn.stop.signal);
+    turn.answer = text;
     await history.rememberAssistant(message, text);
+  }
+
+  private signalFor(turn: TurnScope): AbortSignal {
+    return AbortSignal.any([this.shutdown.signal, turn.stop.signal]);
   }
 
   private async superviseInput(input: InputInterface, listener: (message: InputMessage) => Promise<void>): Promise<void> {
@@ -282,7 +295,14 @@ export class AgentRuntime {
   }
 }
 
-async function deliverResponse(response: AIProcessResult, outputs: readonly OutputInterface[], first: () => void): Promise<string> {
+async function deliverResponse(
+  response: AIProcessResult,
+  outputs: readonly OutputInterface[],
+  first: () => void,
+  signal: AbortSignal,
+): Promise<string> {
+  signal.throwIfAborted();
+
   if (response.type === "text") {
     first();
     for (const output of outputs) await output.write(response.text);
@@ -291,6 +311,7 @@ async function deliverResponse(response: AIProcessResult, outputs: readonly Outp
   if (outputs.length > 1) {
     let text = "";
     for await (const chunk of response.stream) {
+      signal.throwIfAborted();
       if (chunk && !text) first();
       text += chunk;
     }
@@ -298,12 +319,18 @@ async function deliverResponse(response: AIProcessResult, outputs: readonly Outp
     return text;
   }
   const chunks: string[] = [];
-  await outputs[0]!.write(capture(response.stream, chunks, first));
+  await outputs[0]!.write(capture(response.stream, chunks, first, signal));
   return chunks.join("");
 }
 
-async function* capture(stream: AsyncIterable<string>, chunks: string[], first: () => void): AsyncGenerator<string> {
+async function* capture(
+  stream: AsyncIterable<string>,
+  chunks: string[],
+  first: () => void,
+  signal: AbortSignal,
+): AsyncGenerator<string> {
   for await (const chunk of stream) {
+    signal.throwIfAborted();
     if (chunk) first();
     chunks.push(chunk);
     yield chunk;

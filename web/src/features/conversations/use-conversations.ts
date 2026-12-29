@@ -26,7 +26,7 @@ function uid(): string {
 /** A turn the server no longer knows (it restarted, or the turn expired) can only be shown as finished. */
 export function settled(turn: Turn): Partial<Turn> {
   if (turn.answer) return { streaming: false };
-  return { streaming: false, error: "Interrupted before an answer arrived." };
+  return { streaming: false, error: "Interrotto prima di una risposta." };
 }
 
 async function importLegacy(): Promise<void> {
@@ -113,7 +113,7 @@ export function useConversations() {
     const turns = [...(existing?.turns ?? []), turn];
     const conversation: Conversation = existing
       ? { ...existing, turns, turnCount: turns.length, updatedAt: now }
-      : { id: conversationId, title: turn.question || turn.attachments?.[0]?.name || "Attachment", startedAt: now, updatedAt: now, turnCount: 1, status: "working" as const, turns, loaded: true };
+      : { id: conversationId, title: turn.question || turn.attachments?.[0]?.name || "Allegato", startedAt: now, updatedAt: now, turnCount: 1, status: "working" as const, turns, loaded: true };
     return [conversation, ...list.filter((item) => item.id !== conversationId)];
   }), []);
 
@@ -122,7 +122,12 @@ export function useConversations() {
     return { ...conversation, turns: conversation.turns.map((turn) => turn.id === turnId ? { ...turn, ...fields } : turn) };
   })), []);
 
-  const startNew = useCallback(() => setCurrentId(uid()), []);
+  const startNew = useCallback((): string => {
+    const id = uid();
+    setCurrentId(id);
+
+    return id;
+  }, []);
 
   return {
     conversations,

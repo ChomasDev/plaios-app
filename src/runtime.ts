@@ -12,6 +12,8 @@ import type {
   Environment,
   EventBus,
   EventBusProvider,
+  HomeAnswer,
+  HomeEntry,
   MainEntry,
   System1,
   System2,
@@ -23,12 +25,14 @@ import type {
   OutputInterface,
 } from "@plaios/core";
 
+import { AgentActivity } from "./agent-activity.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { storageKey, validateAssetNamespace } from "./asset-access.js";
 import { CanvasRegistry, contributesToCanvas } from "./canvas-directory.js";
 import { CapabilityAccess } from "./capability-access.js";
 import { chatComponents } from "./chat-components.js";
 import { componentOptions, validateComponentConfig } from "./component-options.js";
+import { contributesToHome, HomeRegistry } from "./home-directory.js";
 import { contributesToMain, MainRegistry } from "./main-directory.js";
 import { PluginBoundary, PluginBoundaryError, resolvePluginEntry } from "./plugin-boundary.js";
 import { PluginPorts } from "./plugin-ports.js";
@@ -37,6 +41,7 @@ import { CapabilityDocsCapability, type CapabilityDocsEntry } from "./capability
 import { ConversationsCapability } from "./conversations-capability.js";
 import { PlanCapability } from "./plan.js";
 import { SubagentsCapability } from "./subagents.js";
+import { HOST_NAMESPACE, SeenNews } from "./seen-news.js";
 import { sameImplementation, transportRole, type TransportRole } from "./transport-role.js";
 import { Telemetry } from "./telemetry.js";
 import { WebChat } from "./web-chat.js";
@@ -100,6 +105,7 @@ export class DynamicRuntime {
   private webChat?: WebChat;
   private readonly hostDatabases = new Map<string, { provider: unknown; view: Database }>();
   readonly telemetry = new Telemetry();
+  readonly activity = new AgentActivity();
   readonly pluginBoundary = new PluginBoundary();
   private portals?: PluginPorts;
   private generation = new AbortController();
@@ -121,6 +127,28 @@ export class DynamicRuntime {
     }),
     () => this.ownerId(),
   );
+
+  private readonly home = new HomeRegistry(
+    () => this.components.flatMap(({ descriptor, instance, lifetime }) => {
+      if (!descriptor.enabled || lifetime.signal.aborted || !contributesToHome(instance)) return [];
+
+      return [{ instanceId: descriptor.instanceId, contributor: instance }];
+    }),
+    () => this.ownerId(),
+    new SeenNews(() => this.hostDatabase(HOST_NAMESPACE)),
+  );
+
+  async homeItems(locale?: string): Promise<readonly HomeEntry[]> {
+    const userId = this.ownerId();
+
+    return userId ? this.home.items({ userId, signal: this.generation.signal, locale }) : [];
+  }
+
+  async settleHomeItem(answer: HomeAnswer): Promise<boolean> {
+    const userId = this.ownerId();
+
+    return userId ? this.home.settle({ userId, signal: this.generation.signal }, answer) : false;
+  }
 
   async canvasSuggestions(): Promise<readonly CanvasEntry[]> {
     const userId = this.ownerId();
@@ -683,6 +711,7 @@ export class DynamicRuntime {
         id: manifestInterface.id,
         packageId: manifest.id,
         packageName: definition.package,
+        title: manifest.name,
         version: manifest.version,
         description: manifestInterface.description,
         ...publicConfig(manifestInterface, definition.config ?? {}),
@@ -690,7 +719,7 @@ export class DynamicRuntime {
         hasDataBridge: hasMicrofrontendData(instance),
         chatComponents: web && role.capability ? chatComponents(instance) : undefined,
         webPort: definition.webPort,
-        contributesToMain: contributesToMain(instance),
+        contributesToMain: contributesToMain(instance) || contributesToHome(instance),
         channel: typeof (instance as { channel?: unknown } | undefined)?.channel === "string" ? (instance as { channel: string }).channel : undefined,
         enabled,
         runtimeError,
@@ -847,13 +876,17 @@ export class DynamicRuntime {
       const discovery = access.forComponent({ kind: "agent", instanceId: "host", signal });
 
       await access.register(new CapabilityDocsCapability(() => this.capabilityDocsEntries()), signal, "host");
-      await access.register(new PlanCapability((step) => this.webChat?.step(step)), signal, "host");
+      await access.register(new PlanCapability((step) => this.showStep(step)), signal, "host");
       await access.register(new ConversationsCapability(() => this.provider<Memory>("memory")), signal, "host");
       await access.register(new SubagentsCapability({
         agentLoop: () => this.provider<AgentLoop>("agent"),
         discovery: () => discovery,
-        step: (step) => this.webChat?.step(step),
-        event: (event, parentId) => this.webChat?.onEvent(event, parentId),
+        step: (step) => this.showStep(step),
+        event: (event, parentId) => {
+          this.webChat?.onEvent(event, parentId);
+          this.activity.event(event, parentId);
+        },
+        stopSignal: (id) => this.activity.stopSignal(id),
       }), signal, "host");
     }
 
@@ -867,6 +900,12 @@ export class DynamicRuntime {
         descriptor.runtimeError = error instanceof Error ? error.message : "Capability unavailable";
       }
     }
+  }
+
+  /** The chat that asked shows its own steps; the home shows those of every channel. */
+  private showStep(step: ChatStep): void {
+    this.webChat?.step(step);
+    this.activity.step(step);
   }
 
   /** Runs one chat turn and names the components whose capabilities the agent used, so the UI can show them. */
@@ -943,8 +982,16 @@ export class DynamicRuntime {
       orchestrator,
       agentLoop,
       stream: this.environmentInstance()?.get("AI_STREAM") !== "false",
-      onRun: (run) => { this.telemetry.record(run); webChat.onRun(run); },
-      onEvent: (event) => webChat.onEvent(event),
+      onTurn: (turn) => this.activity.start(turn),
+      onRun: (run, turn) => {
+        this.telemetry.record(run);
+        this.activity.end(turn);
+        webChat.onRun(run);
+      },
+      onEvent: (event) => {
+        webChat.onEvent(event);
+        this.activity.event(event);
+      },
     });
     this.agentRuntime.start();
     console.log(`[dynamic] message runtime started (${inputs.map(({ channel }) => channel).join(", ")})`);

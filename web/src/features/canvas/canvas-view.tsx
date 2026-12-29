@@ -9,7 +9,7 @@ import { EASE_OUT, SPRING } from "../../shared/motion.js";
 import { mainHref } from "../../app/routes.js";
 import { postJson, requestJson } from "../../shared/api.js";
 import type { ChatTurnDto, ConversationDto, ConversationSummaryDto, RuntimeComponentDto } from "../../shared/types.js";
-import { askInChat } from "../chat/chat-view.js";
+import { askInChat } from "../chat/ask.js";
 import { isOpenUI } from "../chat/assistant-answer.js";
 import { GenerativeAnswer } from "../chat/openui/generative-answer.js";
 import { Surface } from "../surface/surface.js";
@@ -313,7 +313,7 @@ function CanvasCard({ id, spot, width, index, borderless, onHeight, children }: 
         style={{ width }}
         className={cn(
           "absolute -translate-x-1/2 -translate-y-1/2 cursor-auto select-text",
-          borderless ? "" : "overflow-hidden rounded-3xl bg-card/95 shadow-[0_20px_60px_-20px_rgba(15,23,42,0.35)] ring-1 ring-black/5 backdrop-blur [&>section]:rounded-none [&>section]:border-0",
+          borderless ? "" : "overflow-hidden rounded-3xl bg-card/95 shadow-[0_20px_60px_-20px_rgba(15,23,42,0.35)] ring-1 ring-black/5 backdrop-blur [&>section]:border-0 [&>section]:px-5 [&>section]:pt-4",
         )}
       >
         {children}
@@ -421,7 +421,7 @@ function TimeDock({ minute, live, dark, onScrub }: { minute: number; live: boole
         <button type="submit" aria-label="Invia" className={cn("grid size-9 place-items-center rounded-full transition-opacity hover:opacity-85", dark ? "bg-white text-slate-900" : "bg-slate-900 text-white")}><ArrowUp className="size-4" /></button>
       </form>
       <div className="mt-2 flex items-center gap-3 px-2">
-        <span className="w-11 text-xs tabular-nums opacity-70">{clock(minute)}</span>
+        <span className="w-11 text-xs opacity-70">{clock(minute)}</span>
         <label className="relative flex-1">
           <span className="sr-only">Ora del canvas</span>
           <input type="range" min={0} max={1439} step={5} value={minute} onChange={(event) => onScrub(Number(event.target.value))} className="canvas-range w-full" />

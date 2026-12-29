@@ -1,90 +1,16 @@
-@font-face {
-  font-family: Manrope;
-  src: url("./orb/manrope.woff2") format("woff2");
-  font-weight: 200 800;
-  font-display: swap;
+.voice-button {
+  box-shadow: 0 14px 40px -14px rgb(0 0 0 / 0.4);
 }
-@font-face {
-  font-family: Outfit;
-  src: url("./orb/outfit.woff2") format("woff2");
-  font-weight: 100 900;
-  font-display: swap;
+.voice-button[aria-pressed="false"] {
+  border-color: color-mix(in srgb, var(--foreground) 18%, transparent);
 }
-
-.plaios-voice {
-  --frame-height: 100dvh;
-  --orb: url("./orb/orb.webp");
-  background: #030304;
-  height: 100%;
+.call-face {
+  flex: none;
+  transform: scale(calc(1 + var(--level, 0) * 0.22));
+  transition: transform 0.09s linear;
 }
-.plaios-voice .shell > header > a { pointer-events: auto; }
-.plaios-voice a:focus-visible { outline: 2px solid var(--ice); outline-offset: 3px; border-radius: 6px; }
-.plaios-voice .shell .permission { padding-bottom: 18px; }
-.plaios-voice .permission > svg { margin-inline: auto; }
-.plaios-voice .shell .voice-panel {
-  --tint: 137 187 239;
-  position: relative;
-  padding: 18px;
-  max-height: min(335px, 85cqh);
-  width: min(286px, 86cqw);
-  border-radius: 21px;
-  overflow: auto;
-  scrollbar-width: thin;
-  scrollbar-color: #ffffff30 transparent;
-  overscroll-behavior: contain;
-}
-.plaios-voice .shell .voice-panel.float { position: absolute; }
-.plaios-voice .shell .voice-panel h2 { margin-right: 22px; }
-.plaios-voice .shell .panel-close {
-  position: absolute;
-  top: 8px;
-  right: 7px;
-  width: 34px;
-  height: 34px;
-}
-.plaios-voice .shell .panel-close svg { width: 16px; }
-.plaios-voice .shell .voice-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 7px 5px;
-  color: var(--ice);
-  font-size: 13px;
-}
-.plaios-voice .shell .voice-link svg { width: 14px; height: 14px; }
-.plaios-voice .voice-link:hover { text-decoration: underline; }
-.plaios-voice .idea small { display: block; color: var(--quiet); font-size: 11px; }
-.plaios-voice .idea > small { margin-left: auto; }
-.plaios-voice .shell .voice-panel.voice-answer {
-  width: min(448px, 87cqw);
-  max-height: 90cqh;
-  padding: 20px 20px 11px;
-}
-.plaios-voice .shell .voiceCover .voice-answer { padding-top: 40px; }
-.plaios-voice .plugin-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding-inline: 9px;
-  border-radius: 12px;
-  background: #ffffff0c;
-  box-shadow: inset 0 0 0 1px var(--line);
-  margin: 4px 0 10px;
-}
-.plaios-voice .plugin-search:focus-within { box-shadow: inset 0 0 0 1px var(--ice); }
-.plaios-voice .shell .plugin-search svg { width: 15px; color: var(--quiet); }
-.plaios-voice .shell .plugin-search input { font-size: 13px; flex: 1; }
-.plaios-voice .voice-response {
-  font-family: "Noto Sans Variable", sans-serif;
-  letter-spacing: normal;
-  overflow-wrap: anywhere;
-}
-.plaios-voice .voice-answer .voice-link { margin-top: 10px; padding-left: 0; }
-.plaios-voice .orbField[data-dock=true] .stage .voice-panel.float { position: relative; }
-.plaios-voice .orbField[data-dock=true] .stage .voice-panel { max-height: 100%; }
-@media (max-width: 550px) {
-  .plaios-voice .shell .voice-panel { padding: 15px 12px; }
-  .plaios-voice .shell .plugin-search input { font-size: 16px; }
-  .plaios-voice .shell .voice-panel.voice-answer { padding-inline: 14px; }
+@media (prefers-reduced-motion: reduce) {
+  .call-face {
+    transform: none;
+  }
 }

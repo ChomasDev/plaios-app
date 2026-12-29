@@ -1,21 +1,20 @@
-import { motion } from "framer-motion";
 import { ArrowUpRight } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { openComponent } from "../../app/routes.js";
-import { rise } from "../../shared/motion.js";
+import { mainHref } from "../../app/routes.js";
 import type { RuntimeComponentDto } from "../../shared/types.js";
+import { appsFor } from "../apps/apps-model.js";
+import { useMainEntries } from "../apps/use-apps.js";
 
-/** Frame for a plugin's compact `Chat` export inside an answer. */
+/** A plugin's compact `Chat` view inside an answer: a line sets it apart from the text, its name opens the whole page. */
 export function ChatCard({ component, children }: { component: RuntimeComponentDto; children: ReactNode }) {
-  return <motion.section {...rise(0.1)} className="overflow-hidden rounded-2xl border bg-card">
-    <header className="flex items-center justify-between border-b px-5 py-2.5">
-      <span className="text-sm font-medium">{component.id}</span>
-      <button type="button" onClick={() => openComponent(component.instanceId)} className="group flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground">
-        Open
-        <ArrowUpRight className="icon-nudge-out size-3.5" />
-      </button>
-    </header>
-    {children}
-  </motion.section>;
+  const { title } = appsFor([component], useMainEntries().data ?? [], [])[0]!;
+
+  return <section className="face-in border-t pt-3">
+    <a href={mainHref(component.instanceId)} className="flex w-fit items-center gap-1 rounded-md text-sm font-[550] text-primary hover:underline hover:underline-offset-[3px]">
+      {title}<ArrowUpRight aria-hidden="true" className="size-[15px]" />
+    </a>
+    {/* These views bring their own margins, which here would step them in from the text around. */}
+    <div className="-mx-5">{children}</div>
+  </section>;
 }

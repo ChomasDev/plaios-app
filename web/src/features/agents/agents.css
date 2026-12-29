@@ -1,0 +1,40 @@
+/* A line from the agent's picture to each of its sub-agents. */
+.agent-children {
+  position: relative;
+  margin: -4px 0 6px 23px;
+  padding-left: 40px;
+}
+.agent-children > li {
+  position: relative;
+}
+.agent-children > li::before {
+  content: "";
+  position: absolute;
+  top: -12px;
+  left: -40px;
+  width: 26px;
+  height: 36px;
+  border: solid var(--input);
+  border-width: 0 0 1.5px 1.5px;
+  border-bottom-left-radius: 12px;
+}
+.agent-children > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -40px;
+  border-left: 1.5px solid var(--input);
+}
+@media (max-width: 540px) {
+  .agent-children {
+    padding-left: 24px;
+  }
+  .agent-children > li::before {
+    left: -24px;
+    width: 14px;
+  }
+  .agent-children > li:not(:last-child)::after {
+    left: -24px;
+  }
+}

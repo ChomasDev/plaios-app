@@ -1,13 +1,11 @@
 import { cn } from "@plaios/microfrontend";
 import type { ReactNode } from "react";
 
-export function Page({ title, intro, aside, wide, children }: { title: ReactNode; intro?: ReactNode; aside?: ReactNode; wide?: boolean; children?: ReactNode }) {
-  return <div className={cn("mx-auto w-full px-6 py-8", wide ? "max-w-6xl" : "max-w-3xl")}>
-    <header className="mb-8 flex flex-wrap items-end justify-between gap-4">
-      <div className="min-w-0">
-        <h1 className="truncate text-2xl font-medium tracking-tight">{title}</h1>
-        {intro ? <p className="mt-1.5 text-sm text-muted-foreground">{intro}</p> : null}
-      </div>
+/** `title` is for screen readers only where a tab right above already shows it. */
+export function Page({ title, isTitled = true, aside, children }: { title: string; isTitled?: boolean; aside?: ReactNode; children?: ReactNode }) {
+  return <div className="mx-auto w-full max-w-3xl px-3 pt-6 pb-28 sm:px-6">
+    <header className={cn("flex flex-wrap items-end justify-between gap-x-6 gap-y-3", (isTitled || aside) && "mb-6")}>
+      <h1 className={isTitled ? "text-[26px] leading-[1.15] font-[650] tracking-[-0.028em]" : "sr-only"}>{title}</h1>
       {aside}
     </header>
     {children}

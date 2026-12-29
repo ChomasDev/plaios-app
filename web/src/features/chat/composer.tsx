@@ -1,165 +1,179 @@
-import { AnimatePresence, motion } from "framer-motion";
 import { cn } from "@plaios/microfrontend";
 import { ArrowUp, LoaderCircle, Paperclip, Upload } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from "react";
 
-import { attachmentIssue } from "../../../../src/attachment-limits.js";
-import { uploadFile } from "../../shared/api.js";
-import { SNAPPY } from "../../shared/motion.js";
 import type { ChatAttachmentDto } from "../../shared/types.js";
-import { IMAGE_TYPES, PendingFiles, type PendingFile } from "./attachments.js";
+import { Avatar, type Face } from "../../shared/ui/avatar.js";
+import { PendingFiles } from "./attachments.js";
+import { GuessList } from "./guess-list.js";
+import type { Guess } from "./predictor.js";
+import { useAttachments } from "./use-attachments.js";
+import { useGuessList } from "./use-guess-list.js";
+import type { Predictions } from "./use-predictions.js";
 
-/** The input box. It stays mounted for the whole session, so focus and draft never jump. Files upload as soon as they are picked, pasted or dropped. */
-export function Composer({ busy, onSend }: { busy: boolean; onSend(text: string, attachments: ChatAttachmentDto[]): void }) {
+export interface ComposerProps {
+  placeholder: string;
+  /** Who receives the message. Without it the picture shows the agent that the words will become. */
+  recipient?: { name: string; face: Face };
+  busy: boolean;
+  autoFocus?: boolean;
+  predictions?: Predictions;
+  /** Words put in the field from elsewhere, for the owner to change or send. */
+  offer?: { text: string };
+  onSend(text: string, attachments: ChatAttachmentDto[]): void;
+  onOpen?(guess: Guess): void;
+}
+
+const NONE: Predictions = { guesses: [], words: [], forget: () => undefined };
+
+/** The one input: it completes what is being written, and grows upwards with its suggestions. */
+export function Composer({ placeholder, recipient, busy, autoFocus, predictions = NONE, offer, onSend, onOpen }: ComposerProps) {
   const [draft, setDraft] = useState("");
-  const [files, setFiles] = useState<PendingFile[]>([]);
-  const [dragging, setDragging] = useState(false);
-  const [limit, setLimit] = useState<string>();
-  const textarea = useRef<HTMLTextAreaElement>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const listId = useId();
+  const files = useAttachments();
+  // Next to a running conversation the habits of the moment would be out of place: only what is being typed counts.
+  const list = useGuessList(draft, setDraft, predictions, { atStart: !recipient });
   const text = draft.trim();
-  const invalid = files.find((file) => file.error);
-  const uploading = files.some((file) => !file.attachment && !file.error);
-  const ready = files.flatMap((file) => file.attachment ? [file.attachment] : []);
-  useLayoutEffect(() => autosize(textarea.current), [draft]);
+  const isBlocked = busy || files.isUploading || files.issue !== undefined || (!text && !files.ready.length);
 
-  const add = (list: FileList | File[]) => {
-    const selected = Array.from(list);
-    const issue = attachmentIssue([...files, ...selected]);
-    setLimit(issue);
-    if (issue) return;
+  useEffect(() => {
+    if (!offer) return;
 
-    for (const file of selected) {
-      const key = `${file.name}-${file.size}-${Math.random().toString(36).slice(2)}`;
-      const preview = IMAGE_TYPES.has(file.type) ? URL.createObjectURL(file) : undefined;
-      setFiles((current) => [...current, { key, name: file.name, size: file.size, type: file.type, preview }]);
-      uploadFile(file)
-        .then((attachment) => setFiles((current) => current.map((item) => item.key === key ? { ...item, attachment } : item)))
-        .catch((error: unknown) => setFiles((current) => current.map((item) => item.key === key ? { ...item, error: error instanceof Error ? error.message : String(error) } : item)));
-    }
+    setDraft(offer.text);
+    field.current?.focus();
+  }, [offer]);
+
+  const send = (message: string) => {
+    if (busy || files.isUploading || files.issue) return;
+
+    onSend(message, files.ready);
+    list.reset();
+    files.clear();
   };
-  const remove = (key: string) => {
-    setLimit(undefined);
-    setFiles((current) => {
-      const gone = current.find((file) => file.key === key);
-      if (gone?.preview) URL.revokeObjectURL(gone.preview);
-      return current.filter((file) => file.key !== key);
-    });
+
+  const pick = (guess: Guess) => {
+    if (guess.kind !== "app" && guess.kind !== "agent") return send(guess.text);
+
+    list.reset();
+    onOpen?.(guess);
   };
+
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
-    if ((!text && ready.length === 0) || busy || uploading || invalid) return;
-    setLimit(undefined);
-    setDraft("");
-    for (const file of files) if (file.preview) URL.revokeObjectURL(file.preview);
-    setFiles([]);
-    onSend(text, ready);
+    const chosen = list.chosen();
+    if (chosen) return pick(chosen);
+    if (!isBlocked) send(text);
+    else if (!text) field.current?.focus();
   };
-  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    if (event.clipboardData.files.length === 0) return;
-    event.preventDefault();
-    add(event.clipboardData.files);
-  };
-  // Files dropped anywhere on the page attach here, as in T3 Code.
-  const addRef = useRef(add);
-  addRef.current = add;
-  useEffect(() => {
-    let depth = 0;
-    const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes("Files") ?? false;
-    const onEnter = (event: DragEvent) => { if (!hasFiles(event)) return; event.preventDefault(); depth += 1; setDragging(true); };
-    const onOver = (event: DragEvent) => { if (hasFiles(event)) event.preventDefault(); };
-    const onLeave = (event: DragEvent) => { if (!hasFiles(event)) return; depth = Math.max(0, depth - 1); if (depth === 0) setDragging(false); };
-    const onDrop = (event: DragEvent) => {
-      if (!hasFiles(event)) return;
-      event.preventDefault();
-      depth = 0;
-      setDragging(false);
-      if (event.dataTransfer?.files.length) addRef.current(event.dataTransfer.files);
-    };
-    window.addEventListener("dragenter", onEnter);
-    window.addEventListener("dragover", onOver);
-    window.addEventListener("dragleave", onLeave);
-    window.addEventListener("drop", onDrop);
-    return () => {
-      window.removeEventListener("dragenter", onEnter);
-      window.removeEventListener("dragover", onOver);
-      window.removeEventListener("dragleave", onLeave);
-      window.removeEventListener("drop", onDrop);
-    };
-  }, []);
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-    event.preventDefault();
-    submit();
+    if (event.nativeEvent.isComposing) return;
+
+    const { key, shiftKey } = event;
+    const atEnd = event.currentTarget.selectionStart === draft.length;
+    const isLine = !draft.includes("\n");
+    const handled = key === "Enter" && !shiftKey ? (submit(), true)
+      : (key === "Tab" && !shiftKey) || (key === "ArrowRight" && atEnd && draft !== "") ? list.accept()
+      : key === "ArrowDown" && isLine && list.rows.length ? (list.move(1), true)
+      : key === "ArrowUp" && isLine && list.rows.length ? (list.move(-1), true)
+      : key === "Escape" && list.isOpen ? (list.close(), true)
+      : false;
+    if (handled) event.preventDefault();
   };
-  return <>
-  <AnimatePresence>
-    {dragging ? <motion.div
-      key="drop"
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.15 }}
-      className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-background/70 p-6 backdrop-blur-sm"
-    >
-      <div className="flex flex-col items-center gap-3 rounded-3xl border-2 border-dashed border-foreground/30 px-16 py-12 text-center">
-        <Upload className="size-6 text-muted-foreground" />
-        <p className="text-base font-medium">Rilascia i file per allegarli</p>
-        <p className="text-sm text-muted-foreground">Fino a 10 file, 25 MB per file e 50 MB in totale. Il modello riceve immagini e testi brevi.</p>
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!event.clipboardData.files.length) return;
+
+    event.preventDefault();
+    files.add(event.clipboardData.files);
+  };
+
+  return <form onSubmit={submit} className="composer pointer-events-auto relative w-full rounded-[22px] border bg-popover text-popover-foreground">
+    {files.dragging ? <DropHint /> : null}
+    {list.isOpen ? <GuessList id={listId} rows={list.rows} typed={list.typed} pickedIndex={list.pickedIndex} onPick={pick} onForget={predictions.forget} /> : null}
+    {files.issue ? <p role="alert" className="px-5 pt-3 text-sm text-destructive">{files.issue}</p> : null}
+    <div className="px-3"><PendingFiles files={files.files} onRemove={files.remove} /></div>
+    <div className="flex items-end gap-1.5 p-2.5 pl-3">
+      <span className="mr-1.5 flex h-[38px] shrink-0 items-center"><Portrait text={list.typed} recipient={recipient} /></span>
+      <div className="relative grid max-h-48 min-w-0 flex-1 overflow-y-auto py-[7px] text-base leading-6 *:[grid-area:1/1]">
+        {/* The grey text sits in the same cell: it also gives the field its height, line after line. */}
+        <span aria-hidden="true" className={cn("overflow-hidden text-foreground/50", draft ? "break-words whitespace-pre-wrap" : "truncate")}>
+          <span className="invisible">{draft}</span>{list.ghost}{"​"}
+        </span>
+        <textarea
+          ref={field}
+          autoFocus={autoFocus}
+          rows={1}
+          value={draft}
+          placeholder={list.ghost ? "" : placeholder}
+          aria-label={placeholder}
+          role="combobox"
+          aria-expanded={list.isOpen}
+          aria-controls={listId}
+          aria-autocomplete="both"
+          aria-activedescendant={list.pickedIndex === undefined ? undefined : `${listId}-${list.pickedIndex}`}
+          onChange={(event) => list.change(event.target.value)}
+          onFocus={list.open}
+          onBlur={list.close}
+          onKeyDown={onKeyDown}
+          onPaste={onPaste}
+          className="block resize-none overflow-hidden bg-transparent break-words outline-none placeholder:text-muted-foreground"
+        />
       </div>
-    </motion.div> : null}
-  </AnimatePresence>
-  <form
-    onSubmit={submit}
-    className={cn("rounded-2xl border bg-card p-2 pl-3 shadow-sm transition-[border-color,box-shadow] duration-200 focus-within:border-foreground/25 focus-within:shadow-md", dragging && "border-foreground/40")}
-  >
-    {limit || invalid ? (
-      <p className="px-1 pb-2 text-sm text-destructive" role="alert">
-        {limit ?? ("Caricamento non riuscito per " + invalid?.name + ". Rimuovi il file e riprova.")}
-      </p>
-    ) : null}
-    <div className="pl-1"><PendingFiles files={files} onRemove={remove} /></div>
-    <div className="flex items-end gap-2">
-    <input ref={picker} type="file" multiple hidden onChange={(event) => { if (event.target.files) add(event.target.files); event.target.value = ""; }} />
-    <button type="button" onClick={() => picker.current?.click()} aria-label="Attach files" title="Attach files or images (you can also paste or drop them)" className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"><Paperclip className="size-4" /></button>
-    <textarea
-      ref={textarea}
-      autoFocus
-      rows={1}
-      value={draft}
-      placeholder="Ask anything, or tell the agent what to do"
-      aria-label="Message"
-      className="max-h-48 flex-1 resize-none bg-transparent py-1.5 text-[15px] leading-6 outline-none placeholder:text-muted-foreground"
-      onChange={(event) => setDraft(event.target.value)}
-      onKeyDown={onKeyDown}
-      onPaste={onPaste}
-    />
-    <SendButton busy={busy || uploading} disabled={(!text && ready.length === 0) || busy || uploading || !!invalid} />
+      {list.ghost ? <button
+        type="button"
+        tabIndex={-1}
+        aria-label="Completa con il suggerimento"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => { list.accept(); field.current?.focus(); }}
+        className="my-1.5 h-[26px] shrink-0 rounded-[7px] border border-b-2 border-foreground/20 px-2 text-[12.5px] font-[550] text-muted-foreground transition-colors hover:text-foreground max-sm:hidden"
+      >Tab</button> : null}
+      <input ref={picker} type="file" multiple hidden onChange={(event) => { if (event.target.files) files.add(event.target.files); event.target.value = ""; }} />
+      <button
+        type="button"
+        onClick={() => picker.current?.click()}
+        title="Allega file o immagini. Puoi anche incollarli o trascinarli qui"
+        aria-label="Allega file"
+        className="grid size-[38px] shrink-0 place-items-center rounded-xl text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+      ><Paperclip className="size-[18px]" /></button>
+      <button
+        disabled={isBlocked && list.pickedIndex === undefined}
+        aria-label={busy ? "Sta rispondendo" : "Invia"}
+        className="grid size-[38px] shrink-0 place-items-center rounded-[13px] bg-primary text-primary-foreground transition-[background-color,opacity] hover:bg-primary-hover disabled:opacity-40"
+      >{busy || files.isUploading ? <LoaderCircle className="size-[19px] animate-spin" /> : <ArrowUp className="size-[19px]" />}</button>
     </div>
-  </form>
-  </>;
+  </form>;
 }
 
-function SendButton({ busy, disabled }: { busy: boolean; disabled: boolean }) {
-  return <motion.button
-    type="submit"
-    disabled={disabled}
-    aria-label={busy ? "Answering" : "Send"}
-    whileTap={disabled ? undefined : { scale: 0.9 }}
-    animate={{ opacity: disabled && !busy ? 0.3 : 1 }}
-    className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-full bg-foreground text-background"
-  >
-    <AnimatePresence mode="popLayout" initial={false}>
-      <motion.span key={busy ? "busy" : "send"} initial={{ y: 12, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -12, opacity: 0 }} transition={SNAPPY}>
-        {busy ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="icon-nudge-up size-4" />}
-      </motion.span>
-    </AnimatePresence>
-  </motion.button>;
+const PORTRAIT_MS = 460;
+
+/** The picture of the words so far: each new one melts in over the one before. */
+function Portrait({ text, recipient }: { text: string; recipient: ComposerProps["recipient"] }) {
+  const name = recipient?.name ?? text.trim();
+  const [layers, setLayers] = useState<string[]>([name]);
+
+  useEffect(() => {
+    setLayers((current) => current.at(-1) === name ? current : [...current.slice(-1), name]);
+    const timer = setTimeout(() => setLayers([name]), PORTRAIT_MS);
+
+    return () => clearTimeout(timer);
+  }, [name]);
+
+  return <span className="grid *:[grid-area:1/1]">
+    {layers.map((layer, index) => layer
+      ? <Avatar key={layer} name={layer} face={recipient?.face} size={36} className={cn(index > 0 && "face-in")} />
+      : <span key="" className={cn("block size-9 rounded-full border-[1.5px] border-dashed border-foreground/30", index === 0 && layers.length > 1 && "opacity-0")} />)}
+  </span>;
 }
 
-/** Grows the textarea with its content, up to its max height. */
-function autosize(element: HTMLTextAreaElement | null): void {
-  if (!element) return;
-  element.style.height = "auto";
-  element.style.height = `${element.scrollHeight}px`;
+function DropHint() {
+  return <div className="pointer-events-none fixed inset-0 z-[80] grid place-items-center bg-background/85 p-6 backdrop-blur-sm">
+    <div className="flex flex-col items-center gap-3 text-center">
+      <Upload className="size-6 text-primary" />
+      <p className="font-semibold">Rilascia i file per allegarli</p>
+      <p className="max-w-sm text-sm text-muted-foreground">Fino a 10 file, 25 MB per file e 50 MB in totale. Il modello riceve immagini e testi brevi.</p>
+    </div>
+  </div>;
 }

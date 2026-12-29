@@ -10,7 +10,7 @@ const card = (height: number, width = 380): Box => ({ width, height });
 test("Canvas loads only opted-in widgets, linking other useful summaries without probing their bridges", () => {
   function component(instanceId: string, canvas?: "scene" | "chat"): RuntimeComponentDto {
     return {
-      instanceId, kind: "input", id: "reader.input", packageId: "reader", packageName: "Reader",
+      instanceId, kind: "input", id: "reader.input", packageId: "reader", packageName: "Reader", title: "Reader",
       version: "1", config: {}, hasDataBridge: true, enabled: true,
       web: { canvas, exportName: "default", moduleUrl: "/unused.js" },
     };

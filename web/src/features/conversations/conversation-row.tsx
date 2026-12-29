@@ -1,25 +1,38 @@
-import { motion } from "framer-motion";
+import { cn } from "@plaios/microfrontend";
 
-import { formatDate } from "../../shared/format.js";
-import { rise, stagger } from "../../shared/motion.js";
-import { StatusPill } from "./status-pill.js";
+import { formatAgo } from "../../shared/format.js";
+import type { ConversationStatus } from "../../shared/types.js";
+import { Avatar, type Face } from "../../shared/ui/avatar.js";
 import { conversationStatus, type Conversation } from "./use-conversations.js";
 
-export function ConversationRow({ conversation, index, current, onPick }: { conversation: Conversation; index: number; current: boolean; onPick(): void }) {
-  const count = conversation.turnCount;
+const STATES: Record<ConversationStatus, { label: string; face: Face; className: string }> = {
+  working: { label: "Al lavoro", face: "work", className: "text-primary" },
+  "awaiting-input": { label: "Aspetta una tua risposta", face: "wait", className: "text-warning" },
+  failed: { label: "Non riuscita", face: "fail", className: "text-destructive" },
+  completed: { label: "Da leggere", face: "rest", className: "text-primary" },
+};
+
+export function ConversationRow({ conversation, current, onPick }: { conversation: Conversation; current: boolean; onPick(): void }) {
+  const { title, turnCount, updatedAt } = conversation;
   const status = conversationStatus(conversation);
-  return <motion.li {...rise(stagger(index))}>
+  const state = status ? STATES[status] : undefined;
+
+  return <li>
     <button
       type="button"
       onClick={onPick}
       aria-current={current ? "true" : undefined}
-      className="w-full rounded-xl px-4 py-3 text-left transition-colors hover:bg-muted/70 aria-[current]:bg-muted"
+      className="-mx-2.5 flex w-[calc(100%+20px)] items-center gap-3.5 rounded-[14px] px-2.5 py-[9px] text-left transition-colors hover:bg-foreground/5 aria-[current]:bg-foreground/[.09]"
     >
-      <span className="flex items-center gap-3">
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">{conversation.title || "Empty"}</span>
-        {status ? <StatusPill status={status} /> : null}
+      <Avatar name={title || "Senza titolo"} face={state?.face} size={36} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-[550]">{title || "Senza titolo"}</span>
+        <span className="block truncate text-sm text-muted-foreground">
+          {state ? <span className={cn("font-[550]", state.className)}>{state.label}, </span> : null}
+          {turnCount === 1 ? "1 messaggio" : `${turnCount} messaggi`}
+        </span>
       </span>
-      <span className="mt-0.5 block text-xs text-muted-foreground">{formatDate(conversation.updatedAt)} · {count} {count === 1 ? "message" : "messages"}</span>
+      <time dateTime={updatedAt} className="shrink-0 text-sm text-muted-foreground max-sm:hidden">{formatAgo(updatedAt)}</time>
     </button>
-  </motion.li>;
+  </li>;
 }

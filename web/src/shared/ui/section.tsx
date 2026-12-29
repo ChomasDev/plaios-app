@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
 
-export function Section({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
-  return <section className="grid gap-3 border-t py-6 first:border-t-0 first:pt-0 sm:grid-cols-[10rem_1fr]">
-    <div>
-      <h2 className="text-sm font-medium">{title}</h2>
-      {hint ? <p className="mt-1 text-xs text-muted-foreground">{hint}</p> : null}
+export function Section({ title, hint, aside, children }: { title: string; hint?: ReactNode; aside?: ReactNode; children: ReactNode }) {
+  return <section className="mt-9 first:mt-0">
+    <div className="mb-3 flex items-baseline justify-between gap-4">
+      <h2 className="font-[650]">{title}</h2>
+      {aside}
     </div>
-    <div className="min-w-0">{children}</div>
+    {hint ? <p className="-mt-2 mb-3 max-w-[60ch] text-sm text-muted-foreground">{hint}</p> : null}
+    {children}
   </section>;
 }
