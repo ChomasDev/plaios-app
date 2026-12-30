@@ -3,6 +3,8 @@ import { useEffect } from "react";
 import { ChatView } from "../features/chat/chat-view.js";
 import { Composer } from "../features/chat/composer.js";
 import { useSend } from "../features/chat/use-send.js";
+import { useApps } from "../features/apps/use-apps.js";
+import { useAnswersInChat, useHome } from "../features/home/use-home.js";
 import type { Conversations } from "../features/conversations/use-conversations.js";
 import type { ChatAttachmentDto, RuntimeComponentDto } from "../shared/types.js";
 import { Dock } from "./shell.js";
@@ -17,8 +19,11 @@ type HostMessage = { type: "plaios:open"; id: string } | { type: "plaios:new" };
 
 /** The host opens a conversation with postMessage and reads the open one from the page title. */
 export function EmbeddedChat({ components, conversations }: { components: RuntimeComponentDto[]; conversations: Conversations }) {
-  const { select, startNew, currentId, turns } = conversations;
+  const { select, startNew, refresh, currentId, turns } = conversations;
   const send = useSend(conversations);
+  const home = useHome();
+  const apps = useApps(components);
+  useAnswersInChat(home, refresh);
   const title = conversations.conversations.find(({ id }) => id === currentId)?.title;
 
   useEffect(() => {
@@ -37,7 +42,7 @@ export function EmbeddedChat({ components, conversations }: { components: Runtim
   const onSend = (text: string, attachments?: ChatAttachmentDto[]) => void send(currentId, text, attachments);
 
   return <main className="relative min-h-0 flex-1 overflow-hidden">
-    <ChatView components={components} conversations={conversations} onSend={onSend} />
+    <ChatView components={components} conversations={conversations} home={home} apps={apps} onSend={onSend} />
     <Dock alone><Composer key={currentId} placeholder={turns.length ? "Scrivi" : "Cosa c’è da fare?"} busy={turns.some(({ streaming }) => streaming)} onSend={onSend} /></Dock>
   </main>;
 }

@@ -1,6 +1,6 @@
 import type { HomeAnswer, HomeEntry } from "@plaios/core/domain";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { postJson, requestJson } from "../../shared/api.js";
 
@@ -50,6 +50,7 @@ export function useHome() {
     }
   };
 
+  const refresh = useCallback(() => void client.invalidateQueries({ queryKey: KEY }), [client]);
   const items = query.data ?? [];
 
   return {
@@ -62,7 +63,14 @@ export function useHome() {
     hasFailed: (entry: HomeEntry) => failed === keyOf(entry),
     keyOf,
     settle,
+    refresh,
   };
 }
 
 export type Home = ReturnType<typeof useHome>;
+
+/** An answer given anywhere, also on the Approvals page, starts a turn in the conversation that was waiting. */
+export function useAnswersInChat({ todo }: Home, refreshConversations: () => Promise<void>): void {
+  const waiting = todo.map(({ id }) => id).join();
+  useEffect(() => { void refreshConversations().catch(() => undefined); }, [waiting, refreshConversations]);
+}

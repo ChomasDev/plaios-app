@@ -45,9 +45,11 @@ export function TodoItem({ item, home, app, onStart, onOffer }: ItemProps & { on
     ><Check className="size-3.5" strokeWidth={3} /></button>
     : <AppMark app={app} />}
   >
-    <Words item={item} app={app} done={isDone}>
+    <Words item={item.code ? { ...item, detail: undefined } : item} app={app} done={isDone}>
       {due ? <span className={cn("mt-px block text-sm", isLate ? "text-warning" : "text-muted-foreground")}>{due}</span> : null}
     </Words>
+    {/* The owner answers about these exact words: they are never cut. */}
+    {item.code ? <pre tabIndex={0} className="mt-2 max-h-56 overflow-y-auto border-l-2 pl-3 font-mono text-[13px] leading-6 break-words whitespace-pre-wrap [scrollbar-width:thin]">{item.code}</pre> : null}
     {item.choices && item.settleable ? <div className="mt-2 flex flex-wrap gap-2">
       {item.choices.map(({ id, label, prompt }, index) => <button
         key={id}
@@ -60,6 +62,7 @@ export function TodoItem({ item, home, app, onStart, onOffer }: ItemProps & { on
         )}
       >{label}</button>)}
     </div> : null}
+    {item.code && item.detail ? <p className="mt-2 text-sm break-words text-muted-foreground">{item.detail}</p> : null}
     {item.prompt && !isDone ? <HandOver onClick={() => onStart(item.prompt!)} /> : null}
     {home.hasFailed(item) ? <Failed /> : null}
   </Item>;

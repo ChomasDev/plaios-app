@@ -1,5 +1,6 @@
 import type {
   ApprovalGate,
+  ApprovalSubject,
   Capability,
   CapabilityCatalog,
   CapabilityDiscovery,
@@ -12,6 +13,7 @@ import type {
 
 import { memoryUserId } from "./agent-memory-context.js";
 import { approvalManifest } from "./approval-policy.js";
+import type { HeldCall } from "./held-calls.js";
 import { captureAttachments } from "./message-attachments.js";
 import { publish, TurnScope, turns } from "./turn-scope.js";
 import type { InterfaceKind } from "./types.js";
@@ -28,7 +30,12 @@ interface Policies {
   /** null means the configured gate could not start. undefined means none is installed. */
   gate(): ApprovalGate | null | undefined;
   events(): EventBus | undefined;
+  /** Keeps a call until the owner answers, to run it then. False when it cannot. */
+  hold?(call: HeldCall): Promise<boolean>;
 }
+
+const WAITING = "Waiting for the owner, who sees this exact call in PLAIOS and can allow it. Once allowed, PLAIOS runs it by itself "
+  + "and continues this conversation with the result. Do not repeat it and do not ask for permission in the chat: say in one line what is waiting.";
 
 interface Registered {
   source: "host" | "component" | "transport";
@@ -218,22 +225,32 @@ export class CapabilityAccess {
 
       if (gate) {
         try {
+          const subject = capability.approvalSubject ? await subjectOf(capability, input) : undefined;
           const decision = await gate.authorize({
             manifest: effective,
+            ...(subject ? { subject } : {}),
             ...(images ? { attachmentDigest: images.digest } : {}),
             context: { ...context, metadata: structuredClone(context.metadata) },
             input: structuredClone(input),
             verifiedRead: verifiedRead(caller, entry, input),
           });
 
+          // The gate could tell this call from the others of the same tool, which can still go on.
+          const onlyThisCall = subject ? { onlyThisCall: true } : undefined;
+
           if (decision.status === "pending") {
-            return result = failure("APPROVAL_REQUIRED", "Approve the action in Main before retrying.", {
-              approvalId: decision.approvalId,
+            const { approvalId } = decision;
+            // Images do not outlive their turn.
+            const isHeld = caller.kind === "agent" && !images && await this.hold(approvalId, entry, input, subject?.preview);
+
+            return result = failure("APPROVAL_REQUIRED", isHeld ? WAITING : "Approve the action in Main before retrying.", {
+              approvalId,
+              ...onlyThisCall,
             });
           }
 
           if (decision.status !== "allowed") {
-            return result = failure("APPROVAL_DENIED", decision.reason || "Action denied.");
+            return result = failure("APPROVAL_DENIED", decision.reason || "Action denied.", onlyThisCall);
           }
         } catch {
           return result = failure("APPROVAL_DENIED", "Approval could not be verified.");
@@ -264,6 +281,43 @@ export class CapabilityAccess {
         data: item,
       });
     }
+  }
+
+  private async hold(approvalId: string, { manifest }: Registered, input: unknown, preview?: string): Promise<boolean> {
+    const turn = turns.getStore();
+    if (!turn || !this.policies.hold) return false;
+
+    const { channel, sessionId, userId, text, metadata } = turn.origin;
+    const { outputChannel, capabilityIds, modelTier } = turn.run;
+
+    try {
+      return await this.policies.hold({
+        approvalId,
+        capabilityId: manifest.id,
+        version: manifest.version,
+        tool: manifest.name,
+        input,
+        preview,
+        message: { channel, sessionId, userId, text, metadata },
+        outputChannel,
+        capabilityIds,
+        modelTier,
+        results: turn.approved,
+      });
+    } catch (error) {
+      console.warn("[dynamic] Approval not followed:", error instanceof Error ? error.message : error);
+
+      return false;
+    }
+  }
+}
+
+/** The capability describes its own call. A mistake there only means that the owner is asked. */
+async function subjectOf(capability: Capability, input: unknown): Promise<ApprovalSubject | undefined> {
+  try {
+    return structuredClone(await capability.approvalSubject?.(structuredClone(input)));
+  } catch {
+    return;
   }
 }
 

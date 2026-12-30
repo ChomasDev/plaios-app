@@ -212,6 +212,21 @@ function runtimeApi(
   options: Pick<StartDynamicAppOptions, "allowRequest" | "allowAction">,
 ): Plugin {
   const chatTurns = new ChatTurns();
+  let lastTurn = 0;
+
+  // The owner pressed a button instead of writing: the turn starts here and every open page follows it.
+  runtime.onContinued = (sessionId, question, work) => {
+    // One answer can release several calls in the same millisecond.
+    lastTurn = Math.max(Date.now(), lastTurn + 1);
+    const turnId = String(lastTurn);
+
+    chatTurns.start(turnId, async (emit) => {
+      const { components } = await work((delta) => emit({ delta }), (step) => emit({ step }));
+      emit({ done: true, components });
+    });
+    recordTurn(chatTurns, conversations, sessionId, { id: lastTurn, question, components: [], streaming: true }, turnId);
+  };
+
   return {
     name: "agent-os-dynamic-runtime-api",
     configureServer(server) {

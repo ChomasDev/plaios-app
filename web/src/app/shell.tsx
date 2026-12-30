@@ -17,7 +17,7 @@ import { useSend } from "../features/chat/use-send.js";
 import { HistoryView } from "../features/conversations/history-view.js";
 import type { Conversations } from "../features/conversations/use-conversations.js";
 import { HomeView } from "../features/home/home-view.js";
-import { useHome } from "../features/home/use-home.js";
+import { useAnswersInChat, useHome } from "../features/home/use-home.js";
 import { Voice } from "../features/voice/voice.js";
 import { useEscape } from "../features/windows/use-escape.js";
 import { componentHealth } from "../shared/health.js";
@@ -57,6 +57,7 @@ export function Shell({ route, components, conversations, theme }: {
   // It may have started on another device: until its conversation is here, the input could not write to it.
   const isMissing = entry?.sessionId !== undefined && !isConversation;
   useEffect(() => { if (isMissing) void refresh().catch(() => undefined); }, [openId, isMissing, refresh]);
+  useAnswersInChat(home, refresh);
   useEscape(() => { location.hash = homeHref; }, openId !== undefined);
 
   // `#voce` is a link that starts the conversation: the page underneath is the home.
@@ -120,10 +121,10 @@ export function Shell({ route, components, conversations, theme }: {
         <Scroller className={cn(openId && "border-r max-lg:hidden")}>
           <HomeView agents={agents} home={home} apps={apps} openId={openId} openAgentId={route.agentId} onStart={start} onOffer={(text) => setOffer({ text })} />
         </Scroller>
-        {openId ? <AgentPane key={openId} id={openId} agentId={route.agentId} entry={entry} conversation={conversation} components={components} onAsk={reply} /> : null}
+        {openId ? <AgentPane key={openId} id={openId} agentId={route.agentId} entry={entry} conversation={conversation} components={components} home={home} apps={apps} onAsk={reply} /> : null}
       </div> : null}
       {app ? <Scroller key={route.selectedId}><AppPage app={app.app} onPin={() => apps.togglePin(route.selectedId!)} /></Scroller> : null}
-      {route.view === "chat" ? <ChatView components={components} conversations={conversations} onSend={reply} /> : null}
+      {route.view === "chat" ? <ChatView components={components} conversations={conversations} home={home} apps={apps} onSend={reply} /> : null}
       {route.view === "canvas" ? <CanvasView components={components} /> : null}
       {route.view === "history" ? <Scroller><HistoryView conversations={conversations} /></Scroller> : null}
       {["components", "store", "settings"].includes(route.view) ? <Suspense><ManageView route={route} components={components} theme={theme} /></Suspense> : null}

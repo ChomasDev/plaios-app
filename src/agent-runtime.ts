@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type {
   AIProcessResult,
   AgentLoop,
   AgentLoopEventHandler,
+  CapabilityCatalog,
+  CapabilityResult,
   ContextProvider,
   EventBus,
   InputInterface,
@@ -17,12 +20,17 @@ import { ConversationHistory } from "./agent-conversation-history.js";
 import { addDeliveryContext } from "./agent-delivery-context.js";
 import { persistMemoryProposals } from "./agent-memory-proposals.js";
 import { CONVERSATIONS_ID } from "./conversations-capability.js";
+import { approvalText, continuation, withResult, type HeldCall } from "./held-calls.js";
 import { PLAN_ID } from "./plan.js";
 import { SUBAGENTS_ID } from "./subagents.js";
 import type { AgentRunDto } from "./types.js";
 
 const INPUT_RESTART_DELAY_MS = 1_000;
 const STOPPED = "Fermato.";
+/** Tools of the host that every request of the owner can use. */
+const HOST_TOOLS = [PLAN_ID, SUBAGENTS_ID, CONVERSATIONS_ID];
+
+type Work = (message: InputMessage, turn: TurnScope) => Promise<void>;
 
 export interface AgentRuntimeOptions {
   inputs: readonly InputInterface[];
@@ -45,14 +53,16 @@ export class AgentRuntime {
   private readonly deferred = new Set<Promise<void>>();
   private shutdown = new AbortController();
   private readonly sessions = new Map<string, Promise<void>>();
+  private readonly history: ConversationHistory;
 
-  constructor(private readonly options: AgentRuntimeOptions) {}
+  constructor(private readonly options: AgentRuntimeOptions) {
+    this.history = new ConversationHistory(options.memory);
+  }
 
   start(): void {
     if (this.listening) return;
     this.listening = true;
     this.shutdown = new AbortController();
-    const history = new ConversationHistory(this.options.memory);
     const { signal } = this.shutdown;
     this.running = Promise.all(
       this.options.inputs.map((input) => {
@@ -61,7 +71,7 @@ export class AgentRuntime {
           signal.throwIfAborted();
           if (message.channel !== channel) throw new Error("Input channel does not match its transport");
 
-          await this.handle(message, history);
+          await this.handle(message, (incoming, turn) => this.process(incoming, this.history, turn));
         });
       }),
     ).then(() => undefined).finally(() => {
@@ -85,8 +95,23 @@ export class AgentRuntime {
     if (errors.length) throw new AggregateError(errors, "Failed to stop PLAIOS inputs");
   }
 
+  /**
+   * Runs a call the owner has just approved, then goes on with the request that was waiting for it.
+   * `tools` still asks the gate, which spends the approval.
+   */
+  resume(held: HeldCall, tools: CapabilityCatalog): Promise<void> {
+    const message: InputMessage = {
+      ...held.message,
+      id: randomUUID(),
+      createdAt: new Date(),
+      metadata: { ...held.message.metadata, originalText: approvalText(held) },
+    };
+
+    return this.handle(message, (incoming, turn) => this.processApproved(incoming, held, tools, turn));
+  }
+
   /** Messages of one session run in order, so a follow-up ("spegnile") sees the previous answer. */
-  private handle(message: InputMessage, history: ConversationHistory): Promise<void> {
+  private handle(message: InputMessage, work: Work): Promise<void> {
     const incoming = structuredClone(message);
     if (!incoming.guest && (incoming.metadata?.guest || incoming.metadata?.anonymous
       || (this.options.ownerId && !incoming.userId?.trim())
@@ -99,7 +124,7 @@ export class AgentRuntime {
       this.shutdown.signal.throwIfAborted();
 
       const turn = new TurnScope(incoming);
-      return turns.run(turn, () => this.handleNow(incoming, history, turn));
+      return turns.run(turn, () => this.handleNow(incoming, work, turn));
     });
   }
 
@@ -114,12 +139,12 @@ export class AgentRuntime {
     return current;
   }
 
-  private async handleNow(message: InputMessage, history: ConversationHistory, turn: TurnScope): Promise<void> {
+  private async handleNow(message: InputMessage, work: Work, turn: TurnScope): Promise<void> {
     const { run } = turn;
     this.options.onTurn?.(turn);
 
     try {
-      await this.process(message, history, turn);
+      await work(message, turn);
     } catch (cause) {
       // Whatever the model or a tool threw when it was interrupted, the owner asked for it.
       const error = turn.stop.signal.aborted ? new Error(STOPPED, { cause }) : cause;
@@ -135,8 +160,7 @@ export class AgentRuntime {
   private async process(message: InputMessage, history: ConversationHistory, turn: TurnScope): Promise<void> {
     const { run } = turn;
     const signal = this.signalFor(turn);
-    const owner = Boolean(this.options.ownerId && message.userId === this.options.ownerId
-      && !message.guest && !message.metadata?.guest);
+    const owner = this.isOwner(message);
 
     if (message.metadata?.notificationOnly === true) {
       if (!owner || message.metadata.proactive !== true) throw new Error("Untrusted notification");
@@ -154,7 +178,7 @@ export class AgentRuntime {
 
     if (message.guest) return this.processGuest(message, history, turn);
 
-    const providers = owner && !message.metadata?.proactive ? this.options.contextProviders ?? [] : [];
+    const providers = this.providersFor(message);
     const contextualized = await history.contextualize(message);
     await history.rememberUser(contextualized);
     run.contextMs = Date.now() - turn.started;
@@ -203,7 +227,7 @@ export class AgentRuntime {
       response = await this.options.agentLoop.run(addDeliveryContext(enriched, output), {
         capabilityIds: decision.bypassModel
           ? decision.capabilityIds
-          : [PLAN_ID, SUBAGENTS_ID, CONVERSATIONS_ID, ...decision.capabilityIds],
+          : [...HOST_TOOLS, ...decision.capabilityIds],
         stream: this.options.stream ?? true,
         bypassModel: decision.bypassModel,
         modelTier: decision.modelTier,
@@ -276,6 +300,79 @@ export class AgentRuntime {
     await history.rememberAssistant(message, text);
   }
 
+  /** No orchestrator: where to answer and which tools to use were decided when the request arrived. */
+  private async processApproved(
+    message: InputMessage,
+    held: HeldCall,
+    tools: CapabilityCatalog,
+    turn: TurnScope,
+  ): Promise<void> {
+    const { run } = turn;
+    const signal = this.signalFor(turn);
+    const output = this.options.outputs.find(({ channel, companion }) => !companion && channel === held.outputChannel);
+    if (!output) throw new Error(`Output "${held.outputChannel}" is unavailable`);
+
+    const isEconomy = held.modelTier === "economy";
+    run.outputChannel = output.channel;
+    run.capabilityIds = [...held.capabilityIds];
+    run.modelTier = isEconomy ? "economy" : "standard";
+    turn.approved = withResult(held, await this.runApproved(held, tools, signal));
+
+    const providers = this.providersFor(message);
+    const contextualized = await this.history.contextualize(message);
+    await this.history.rememberUser(contextualized);
+    const enriched = providers.length ? await addProviderContext(providers, message, contextualized) : contextualized;
+    const briefed = { ...enriched, text: continuation(enriched.text, turn.approved) };
+    const response = await this.options.agentLoop.run(addDeliveryContext(briefed, output), {
+      capabilityIds: [...HOST_TOOLS, ...held.capabilityIds],
+      stream: this.options.stream ?? true,
+      bypassModel: false,
+      ...(isEconomy ? { modelTier: "economy" as const } : {}),
+      signal,
+      onUsage: turn.usage,
+      onEvent: this.options.onEvent,
+    });
+    const text = await deliverResponse(response, [output], turn.firstToken, turn.stop.signal);
+    turn.answer = text;
+    await this.history.rememberAssistant(message, text);
+
+    if (providers.length) {
+      await turns.exit(() => recordTurn(providers, message, text, { runId: turn.id, tools: turn.tools }));
+    }
+  }
+
+  /** Shows the call as a step of the answer, like the ones the model makes. */
+  private async runApproved(
+    { capabilityId, version, tool, input }: HeldCall,
+    tools: CapabilityCatalog,
+    signal: AbortSignal,
+  ): Promise<CapabilityResult> {
+    const call = { runId: `approved-${randomUUID()}`, callId: randomUUID(), capability: tool };
+    await this.options.onEvent?.({ ...call, type: "capability.started", at: new Date(), arguments: input });
+
+    let result: CapabilityResult;
+
+    try {
+      const capability = await tools.get(capabilityId, version);
+      result = await capability?.execute(input, { ...call, startedAt: new Date(), signal })
+        ?? failed("TOOL_CHANGED", "This tool was updated or removed after the request. Ask for the action again.");
+    } catch (error) {
+      result = failed("EXECUTION_FAILED", error instanceof Error ? error.message : String(error));
+    }
+
+    await this.options.onEvent?.({ ...call, type: "capability.completed", at: new Date(), result });
+
+    return result;
+  }
+
+  private isOwner({ userId, guest, metadata }: InputMessage): boolean {
+    return Boolean(this.options.ownerId && userId === this.options.ownerId && !guest && !metadata?.guest);
+  }
+
+  private providersFor(message: InputMessage): readonly ContextProvider[] {
+    return this.isOwner(message) && !message.metadata?.proactive ? this.options.contextProviders ?? [] : [];
+  }
+
   private signalFor(turn: TurnScope): AbortSignal {
     return AbortSignal.any([this.shutdown.signal, turn.stop.signal]);
   }
@@ -293,6 +390,10 @@ export class AgentRuntime {
       }
     }
   }
+}
+
+function failed(code: string, message: string): CapabilityResult {
+  return { success: false, error: { code, message, retryable: false } };
 }
 
 async function deliverResponse(

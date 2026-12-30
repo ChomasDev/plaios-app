@@ -69,8 +69,14 @@ function toStep(event: AgentLoopEvent): ChatStep | undefined {
       return { id: event.callId, kind: "tool", label: event.capability, status: "running", detail: clip(oneLine(input), PREVIEW), input: clip(input, FULL), startedAt: at };
     }
     case "capability.completed": {
-      const result = event.result as { success?: boolean; data?: unknown; error?: { message?: string } } | undefined;
+      const result = event.result as { success?: boolean; data?: unknown; error?: { code?: string; message?: string; details?: { approvalId?: unknown } } } | undefined;
       const failed = result?.success === false;
+      const approvalId = result?.error?.code === "APPROVAL_REQUIRED" ? result.error.details?.approvalId : undefined;
+
+      if (typeof approvalId === "string") {
+        return { id: event.callId, kind: "tool", label: event.capability, status: "done", approvalId, endedAt: at };
+      }
+
       const output = pretty(failed ? result?.error : result?.data ?? result);
       return { id: event.callId, kind: "tool", label: event.capability, status: failed ? "failed" : "done", ...(failed ? { detail: clip(result?.error?.message ?? output, PREVIEW) } : {}), output: clip(output, FULL), endedAt: at };
     }

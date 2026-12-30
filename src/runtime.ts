@@ -9,6 +9,7 @@ import type {
   CanvasDismissal,
   CanvasEntry,
   ContextProvider,
+  DomainEvent,
   Environment,
   EventBus,
   EventBusProvider,
@@ -45,6 +46,7 @@ import { CapabilityDocsCapability, type CapabilityDocsEntry } from "./capability
 import { ConversationsCapability } from "./conversations-capability.js";
 import { PlanCapability } from "./plan.js";
 import { SubagentsCapability } from "./subagents.js";
+import { approvalMarkdown, HeldCalls } from "./held-calls.js";
 import { HOST_NAMESPACE, SeenNews } from "./seen-news.js";
 import { sameImplementation, transportRole, type TransportRole } from "./transport-role.js";
 import { Telemetry } from "./telemetry.js";
@@ -101,11 +103,26 @@ interface InstalledPackageJson {
   exports?: unknown;
 }
 
+type OnDelta = (delta: string) => void;
+type OnStep = (step: ChatStep) => void;
+interface ChatReply { text: string; components: string[] }
+
+/** Work the web chat did not ask for but has to show, such as going on after an approval. */
+export type ContinuedChat = (
+  sessionId: string,
+  question: string,
+  work: (onDelta?: OnDelta, onStep?: OnStep) => Promise<ChatReply>,
+) => void;
+
 export class DynamicRuntime {
+  /** Set by the server, which keeps the turns of the web chat. */
+  onContinued?: ContinuedChat;
   private components: LoadedComponent[] = [];
   private readonly changes = new RuntimeChanges();
   private readonly actions = new Map<string, Map<string, RegisteredAction>>();
   private agentRuntime?: AgentRuntime;
+  private unfollowApprovals?: () => void;
+  private readonly held = new HeldCalls(() => this.hostDatabase(HOST_NAMESPACE));
   private webChat?: WebChat;
   private readonly hostDatabases = new Map<string, { provider: unknown; view: Database }>();
   readonly telemetry = new Telemetry();
@@ -251,6 +268,7 @@ export class DynamicRuntime {
           ownerId: () => this.ownerId(),
           gate: () => this.gate(),
           events: () => this.events(),
+          hold: async (call) => this.unfollowApprovals ? this.held.hold(call) : false,
         });
       }
     }
@@ -519,6 +537,8 @@ export class DynamicRuntime {
         .map(({ instance }) => instance)
       : []);
 
+    this.unfollowApprovals?.();
+    this.unfollowApprovals = undefined;
     await this.agentRuntime?.stop().catch((error: unknown) => console.warn("[dynamic] Could not stop message runtime:", error));
     this.agentRuntime = undefined;
     this.webChat = undefined;
@@ -927,10 +947,41 @@ export class DynamicRuntime {
   }
 
   /** Runs one chat turn and names the components whose capabilities the agent used, so the UI can show them. */
-  async chat(text: string, sessionId: string, onDelta?: (delta: string) => void, onStep?: (step: ChatStep) => void, input?: Parameters<WebChat["ask"]>[4]): Promise<{ text: string; components: string[] }> {
+  async chat(text: string, sessionId: string, onDelta?: OnDelta, onStep?: OnStep, input?: Parameters<WebChat["ask"]>[4]): Promise<ChatReply> {
+    return this.inWebChat((webChat) => webChat.ask(text, sessionId, onDelta, onStep, input));
+  }
+
+  /** Runs what the owner has just approved, and the agent goes on in the conversation that was waiting for it. */
+  private async continueApproved(approvalId: string): Promise<void> {
+    const agent = this.agentRuntime;
+    const access = this.access;
+    if (!agent || !access) return;
+
+    const held = await this.held.take(approvalId);
+    if (!held || held.message.userId !== this.ownerId()) return;
+
+    const tools = access.forComponent({ kind: "agent", instanceId: "host", signal: this.generation.signal });
+    const resume = () => agent.resume(held, tools);
+
+    // Detached: whoever answered the request must not wait for the work it starts.
+    if (held.message.channel !== this.webChat?.channel) {
+      void resume().catch((error: unknown) => console.error("[dynamic] Approved work failed:", error));
+
+      return;
+    }
+
+    const work = (onDelta?: OnDelta, onStep?: OnStep) =>
+      this.inWebChat((webChat) => webChat.follow(resume, onDelta, onStep));
+
+    if (this.onContinued) return this.onContinued(held.message.sessionId, approvalMarkdown(held), work);
+
+    void work().catch((error: unknown) => console.error("[dynamic] Approved work failed:", error));
+  }
+
+  private async inWebChat(run: (webChat: WebChat) => ReturnType<WebChat["ask"]>): Promise<ChatReply> {
     if (!this.webChat) throw new Error("Message runtime is not running: it needs memory, orchestrator and agent components");
     this.webChat.setComponents(this.openUIComponents());
-    const { text: reply, capabilityIds } = await this.webChat.ask(text, sessionId, onDelta, onStep, input);
+    const { text: reply, capabilityIds } = await run(this.webChat);
     const components = this.components
       .filter(({ descriptor, instance, role }) => role.capability && descriptor.web && isCapability(instance) && capabilityIds.includes((instance as { manifest: { id: string } }).manifest.id))
       .map(({ descriptor }) => descriptor.instanceId);
@@ -1012,7 +1063,26 @@ export class DynamicRuntime {
       },
     });
     this.agentRuntime.start();
+    this.followApprovals();
     console.log(`[dynamic] message runtime started (${inputs.map(({ channel }) => channel).join(", ")})`);
+  }
+
+  private followApprovals(): void {
+    const events = this.events();
+    const isOwner = ({ userId }: DomainEvent) => userId === this.ownerId();
+    if (!events) return;
+
+    const granted = events.subscribe("approval.granted", async (event) => {
+      if (isOwner(event)) await this.continueApproved(String(event.data.approvalId));
+    });
+    const denied = events.subscribe("approval.denied", async (event) => {
+      if (isOwner(event)) await this.held.take(String(event.data.approvalId));
+    });
+
+    this.unfollowApprovals = () => {
+      granted();
+      denied();
+    };
   }
 }
 

@@ -248,6 +248,8 @@ export interface ChatStep {
   /** Full arguments and result, shown when the line is expanded. */
   input?: string;
   output?: string;
+  /** The call did not run: it waits for the owner's answer to this request. */
+  approvalId?: string;
 }
 
 export interface HostLogEntry { seq: number; at: string; level: "debug" | "info" | "warn" | "error"; text: string }

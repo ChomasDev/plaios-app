@@ -1,7 +1,10 @@
 import { useCallback, type ReactNode } from "react";
 
 import type { RuntimeComponentDto } from "../../shared/types.js";
+import type { useApps } from "../apps/use-apps.js";
 import type { Conversations, Turn } from "../conversations/use-conversations.js";
+import { PendingApprovals } from "../home/pending-approvals.js";
+import type { Home } from "../home/use-home.js";
 import { ChatAgents } from "./chat-agents.js";
 import { EarlierConversation } from "./earlier/earlier-conversation.js";
 import { Peek } from "./earlier/peek.js";
@@ -11,7 +14,13 @@ import { TurnView } from "./turn-view.js";
 import { useStickToBottom } from "./use-stick-to-bottom.js";
 
 /** The current conversation on the whole page; the older ones unfold above it. */
-export function ChatView({ components, conversations, onSend }: { components: RuntimeComponentDto[]; conversations: Conversations; onSend(text: string): void }) {
+export function ChatView({ components, conversations, home, apps, onSend }: {
+  components: RuntimeComponentDto[];
+  conversations: Conversations;
+  home: Home;
+  apps: ReturnType<typeof useApps>;
+  onSend(text: string): void;
+}) {
   const { currentId, turns } = conversations;
   const scroll = useStickToBottom(`${currentId}/${turns.at(-1)?.id ?? ""}`);
   const earlier = useEarlier(conversations, scroll.scrollRef, scroll.release);
@@ -27,6 +36,7 @@ export function ChatView({ components, conversations, onSend }: { components: Ru
         {earlier.revealed.map((conversation) => <EarlierConversation key={conversation.id} conversation={conversation}>{renderTurns(conversation.turns)}</EarlierConversation>)}
         {turns.length ? null : <Welcome />}
         <div key={currentId} className="space-y-10 py-8 empty:py-0">{renderTurns(turns)}</div>
+        <PendingApprovals steps={turns.flatMap(({ steps }) => steps ?? [])} home={home} apps={apps} />
       </div>
     </div>
     <ChatAgents turns={turns} />

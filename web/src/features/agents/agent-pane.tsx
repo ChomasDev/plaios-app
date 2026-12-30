@@ -10,6 +10,9 @@ import { Avatar } from "../../shared/ui/avatar.js";
 import { useNow } from "../../shared/use-now.js";
 import { ThinkingDots } from "../chat/thinking-dots.js";
 import { TurnView } from "../chat/turn-view.js";
+import type { useApps } from "../apps/use-apps.js";
+import { PendingApprovals } from "../home/pending-approvals.js";
+import type { Home } from "../home/use-home.js";
 import { useStickToBottom } from "../chat/use-stick-to-bottom.js";
 import { Timeline } from "../chat/work-log.js";
 import type { Conversation, Turn } from "../conversations/use-conversations.js";
@@ -30,11 +33,13 @@ interface PaneProps {
   entry?: AgentEntry;
   conversation?: Conversation;
   components: RuntimeComponentDto[];
+  home: Home;
+  apps: ReturnType<typeof useApps>;
   onAsk(text: string): void;
 }
 
 /** One agent opened next to the list: who it is, what it is doing step by step, and the same work as a log. */
-export function AgentPane({ id, agentId, entry, conversation, components, onAsk }: PaneProps) {
+export function AgentPane({ id, agentId, entry, conversation, components, home, apps, onAsk }: PaneProps) {
   const [view, setView] = useState<View>("steps");
   useEffect(() => setView("steps"), [id]);
   const run = entry?.run;
@@ -78,6 +83,7 @@ export function AgentPane({ id, agentId, entry, conversation, components, onAsk 
           : agentId ? <ChildActivity steps={steps} agentId={agentId} live={child?.status === "running"} />
           : conversation ? <Turns turns={conversation.turns} title={title} loaded={conversation.loaded} components={components} onAsk={onAsk} />
           : detail ? <RunActivity detail={detail} title={title} components={components} onAsk={onAsk} /> : <ThinkingDots />}
+        {view === "steps" && !agentId ? <PendingApprovals steps={steps} home={home} apps={apps} /> : null}
       </div>
     </div>
   </section>;

@@ -1,5 +1,5 @@
 import { cn } from "@plaios/microfrontend";
-import { Check, ChevronRight, LoaderCircle, X } from "lucide-react";
+import { Check, ChevronRight, Hourglass, LoaderCircle, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { formatElapsed, formatTime } from "../../shared/format.js";
@@ -83,9 +83,12 @@ function ToolGroup({ group, streaming, now }: { group: Step[]; streaming: boolea
   useEffect(() => { if (!running) setOpen(false); }, [running]);
   const first = group[0]!;
   const failed = group.filter(({ status }) => status === "failed").length;
+  const waiting = group.filter(({ approvalId }) => approvalId).length;
+  const aside = failed ? <span className="text-destructive">{failed === 1 ? "una non riuscita" : `${failed} non riuscite`}</span>
+    : waiting ? <span className="text-warning">{waiting === 1 ? "una aspetta il tuo permesso" : `${waiting} aspettano il tuo permesso`}</span> : undefined;
 
   return <li>
-    <Row icon={<StepMark step={first} running={running} />} open={open} onToggle={() => setOpen(!open)} aside={failed ? <span className="text-destructive">{failed === 1 ? "una non riuscita" : `${failed} non riuscite`}</span> : undefined}>
+    <Row icon={<StepMark step={first} running={running} />} open={open} onToggle={() => setOpen(!open)} aside={aside}>
       <b className={cn("font-[550]", running && "shimmer-text")}>{toolName(first.label)}</b> <span className="text-muted-foreground">{group.length} volte</span>
     </Row>
     {open ? <ol className="pl-[34px]">{group.map((step) => <StepItem key={step.id} step={step} steps={group} streaming={streaming} now={now} />)}</ol> : null}
@@ -102,6 +105,7 @@ function StepItem({ step, steps, streaming, now }: { step: Step; steps: Step[]; 
   const isTeam = step.kind === "tool" && nested > 0;
   // The row already gives a working agent's task.
   const isQuiet = isTeam || step.kind === "agent" && running;
+  const isWaiting = step.approvalId !== undefined;
   // Sub-agents stay open while they work; failures open so the error shows.
   const [open, setOpen] = useState(failed);
   useEffect(() => { if (nested) setOpen(running); }, [nested > 0, running]);
@@ -118,12 +122,13 @@ function StepItem({ step, steps, streaming, now }: { step: Step; steps: Step[]; 
   const about = failed ? step.detail : isTeam ? (nested === 1 ? "un compito" : `${nested} compiti`) : briefOf(step.input ?? step.detail);
 
   return <li ref={row}>
-    <Row icon={<StepMark step={step} running={running} failed={failed} />} open={open} onToggle={nested || step.input || step.output ? () => setOpen(!open) : undefined} aside={aside}>
+    <Row icon={<StepMark step={step} running={running} failed={failed} waiting={isWaiting} />} open={open} onToggle={nested || step.input || step.output ? () => setOpen(!open) : undefined} aside={aside}>
       {step.kind === "thought"
         ? <span className={running ? "shimmer-text" : "text-muted-foreground"}>{running ? "Ragiona" : "Ha ragionato"}</span>
         : <>
           <b className={cn("font-[550]", running && "shimmer-text", failed && "text-destructive")}>{step.kind === "agent" ? step.label : toolName(step.label)}</b>
-          {about ? <span className={cn("ml-1.5", failed ? "text-destructive" : "text-muted-foreground")}>{about}</span> : null}
+          {isWaiting ? <span className="ml-1.5 text-warning">non ancora partito, aspetta il tuo permesso</span>
+            : about ? <span className={cn("ml-1.5", failed ? "text-destructive" : "text-muted-foreground")}>{about}</span> : null}
         </>}
     </Row>
     {open ? <>
@@ -133,8 +138,9 @@ function StepItem({ step, steps, streaming, now }: { step: Step; steps: Step[]; 
   </li>;
 }
 
-function StepMark({ step, running, failed }: { step: Step; running: boolean; failed?: boolean }) {
+function StepMark({ step, running, failed, waiting }: { step: Step; running: boolean; failed?: boolean; waiting?: boolean }) {
   if (running) return <LoaderCircle aria-label="In corso" className="size-4 animate-spin" />;
+  if (waiting) return <Hourglass aria-label="In attesa" className="size-4 text-warning" />;
   if (failed) return <X aria-label="Non riuscita" className="size-4 text-destructive" />;
 
   const Icon = stepIcon(step);

@@ -73,10 +73,8 @@ export class WebChat implements InputInterface, OutputInterface {
   async ask(text: string, sessionId: string, onDelta?: (delta: string) => void, onStep?: (step: ChatStep) => void, input: { attachments?: InputAttachment[]; originalText?: string; device?: string } = {}): Promise<{ text: string; capabilityIds: string[] }> {
     const listener = this.listener;
     if (!listener) throw new Error("Message runtime is not running");
-    const pending: PendingChat = { chunks: [], onDelta, onStep, feed: new StepFeed((step) => onStep?.(step)) };
-    // Orchestration runs before the agent loop emits anything; discovery closes this step.
-    onStep?.({ id: "plan", kind: "plan", label: "Planning", status: "running", startedAt: new Date().toISOString() });
-    await this.context.run(pending, () => listener({
+
+    return this.follow(async () => listener({
       id: randomUUID(),
       channel: this.channel,
       sessionId,
@@ -89,7 +87,16 @@ export class WebChat implements InputInterface, OutputInterface {
         ...(input.device ? { device: input.device } : {}),
         ...(input.originalText ? { originalText: input.originalText } : {}),
       },
-    }));
+    }), onDelta, onStep);
+  }
+
+  /** Collects what one turn writes here, whoever started it. */
+  async follow(turn: () => Promise<void>, onDelta?: (delta: string) => void, onStep?: (step: ChatStep) => void): Promise<{ text: string; capabilityIds: string[] }> {
+    const pending: PendingChat = { chunks: [], onDelta, onStep, feed: new StepFeed((step) => onStep?.(step)) };
+    // Orchestration runs before the agent loop emits anything; discovery closes this step.
+    onStep?.({ id: "plan", kind: "plan", label: "Planning", status: "running", startedAt: new Date().toISOString() });
+    await this.context.run(pending, turn);
+
     return { text: pending.chunks.join(""), capabilityIds: pending.run?.capabilityIds ?? [] };
   }
 }

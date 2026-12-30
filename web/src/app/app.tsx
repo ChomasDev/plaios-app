@@ -71,7 +71,7 @@ function ControlPlane({ route, theme }: { route: Route; theme: Theme }) {
   const conversations = useConversations();
 
   if (runtime.data && EMBEDDED) {
-    return <div className="flex h-svh flex-col"><EmbeddedChat components={runtime.data.components} conversations={conversations} /></div>;
+    return <WindowsProvider><div className="flex h-svh flex-col"><EmbeddedChat components={runtime.data.components} conversations={conversations} /></div></WindowsProvider>;
   }
   if (runtime.data) return <WindowsProvider><Shell route={route} components={runtime.data.components} conversations={conversations} theme={theme} /></WindowsProvider>;
   if (runtime.isError) return <div className="mx-auto w-full max-w-xl p-10"><EmptyState title="PLAIOS non risponde" hint={runtime.error.message} /></div>;

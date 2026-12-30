@@ -22,6 +22,7 @@ const item = z.object({
   kind: z.enum(["todo", "news", "scheduled"]),
   title: z.string().trim().min(1).max(512),
   detail: z.string().max(1_024).optional(),
+  code: z.string().min(1).max(4_096).optional(),
   at: instant,
   choices: z.array(z.object({ id, label, prompt })).min(1).max(4).optional(),
   prompt,

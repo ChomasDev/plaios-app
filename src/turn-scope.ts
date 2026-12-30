@@ -27,6 +27,8 @@ export class TurnScope {
   /** Aborted when the owner stops this turn from the UI. */
   readonly stop = new AbortController();
   answer?: string;
+  /** What the owner already approved for this request, and how it went. */
+  approved: readonly string[] = [];
   finished = false;
   private readonly unreported = new Set<{ model: string }>();
   private readonly models = new Map<string, TurnModelUsage>();
