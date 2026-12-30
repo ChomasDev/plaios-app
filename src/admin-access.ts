@@ -111,6 +111,10 @@ function sameOrigin(request: IncomingMessage, expected: string, local: boolean):
     /^Bearer /i.test(headers.authorization ?? "");
 }
 
+function isApi(url: string): boolean {
+  return new URL(url, "http://main").pathname.startsWith("/api/");
+}
+
 export function adminAccess(options: AdminAccessOptions): Plugin {
   const proxy = proxyOrigin(options);
   const authorized = options.token === undefined ? undefined : credentials(options.token);
@@ -153,10 +157,6 @@ export function adminAccess(options: AdminAccessOptions): Plugin {
       server.cors = false;
       server.allowedHosts = proxy ? [proxy.hostname] : [];
 
-      if (authorized) {
-        server.headers = { ...server.headers, "Cache-Control": "no-store" };
-      }
-
       if (server.middlewareMode && !options.listener) server.ws = false;
 
       const hmr = server.hmr;
@@ -176,12 +176,16 @@ export function adminAccess(options: AdminAccessOptions): Plugin {
 
       server.middlewares.use((request, response, next) => {
         const access = check(request);
-        response.setHeader("Cache-Control", "no-store");
         response.setHeader("Vary", "Authorization, Origin, Sec-Fetch-Site");
         response.setHeader("X-Content-Type-Options", "nosniff");
         response.setHeader("Referrer-Policy", "same-origin");
         response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
         response.setHeader("Content-Security-Policy", access === "local" ? localFrames : "frame-ancestors 'self'");
+
+        // Vite decides for the page code. Its 304 has no such header, and one set here would empty the browser's copy.
+        if (typeof access === "number" || isApi(request.url!)) {
+          response.setHeader("Cache-Control", "no-store");
+        }
 
         if (typeof access !== "number") return next();
 

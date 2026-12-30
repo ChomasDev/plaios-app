@@ -204,11 +204,19 @@ test("an explicit token protects every resource and accepts only one exact crede
   assert.equal(calls(), 0);
 
   for (const auth of [basic, bearer]) {
-    assert.equal((await send("/api/runtime", { headers: { Authorization: auth } })).status, 200);
+    const data = await send("/api/runtime", { headers: { Authorization: auth } });
+    assert.equal(data.status, 200);
+    assert.equal(data.headers["cache-control"], "no-store");
     const asset = await send("/client.js", { headers: { Authorization: auth } });
     assert.equal(asset.status, 200);
-    assert.equal(asset.headers["cache-control"], "no-store");
+    assert.equal(asset.headers["cache-control"], "no-cache");
     assert.match(String(asset.headers.vary), /Authorization/);
+
+    const again = await send("/client.js", {
+      headers: { Authorization: auth, "If-None-Match": asset.headers.etag },
+    });
+    assert.equal(again.status, 304);
+    assert.equal(again.headers["cache-control"], undefined);
   }
 
   const crossSite = await send("/api/restart", {
